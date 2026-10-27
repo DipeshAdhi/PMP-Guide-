@@ -17,6 +17,9 @@
      tokens          { id (= sha256 of the link token), kind: verify|reset|invite, email, userId,
                        meta, createdAt, expiresAt, usedAt }
      avatars         { id (= userId), mime, data (base64, ≤ 300 KB), updatedAt }   users.avatarAt marks a picture
+     comments        { id, projectId, itemId | null (null = project discussion), userId, text, createdAt, editedAt }
+     reminders       { id (= project:item:kind:date), projectId, sentAt }   so each reminder goes out once
+     files (GridFS)  file bytes + metadata { projectId, itemId, name, type, size, uploadedBy }
 
    status 'pending' + userId null = added by email before that person
    registered; claimPending() links them when they sign up.
@@ -28,8 +31,8 @@ export const newId = prefix => `${prefix}_${randomUUID().replace(/-/g, '').slice
 const now = () => new Date().toISOString();
 const escapeRegex = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-export function createRepo({ cols }) {
-    const { users, sessions, companies, companyMembers, projects, projectMembers, course, audit, emails, tokens, avatars } = cols;
+export function createRepo({ cols, files }) {
+    const { users, sessions, companies, companyMembers, projects, projectMembers, course, audit, emails, tokens, avatars, comments, reminders } = cols;
 
     return {
         // ─── Users ───
@@ -148,6 +151,32 @@ export function createRepo({ cols }) {
             recent: (limit = 30) => audit.find({}, { sort: { at: -1 }, limit }),
             byActor: (actorId, limit = 20) => audit.find({ actorId }, { sort: { at: -1 }, limit })
         },
+
+        // ─── Comments on tasks and on the project ───
+        comments: {
+            add: c => comments.insert(c),
+            byId: id => comments.findOne({ id }),
+            forItem: (projectId, itemId) => comments.find({ projectId, itemId: itemId || null }, { sort: { createdAt: 1 }, limit: 500 }),
+            async countsFor(projectId) {
+                const rows = await comments.find({ projectId }, { fields: ['itemId'] });
+                const out = {};
+                rows.forEach(r => { const k = r.itemId || '_project'; out[k] = (out[k] || 0) + 1; });
+                return out;
+            },
+            update: (id, patch) => comments.update({ id }, patch),
+            remove: id => comments.remove({ id })
+        },
+
+        // ─── Attachments (bytes in file storage, list kept in the project document) ───
+        files,
+
+        // ─── Reminders already sent ───
+        reminders: {
+            sent: async id => !!(await reminders.findOne({ id })),
+            mark: (id, projectId) => reminders.insert({ id, projectId, sentAt: now() }).catch(() => {})
+        },
+        // Every live project (for the reminder job)
+        allProjects: () => projects.find({ deletedAt: null }, { fields: ['id', 'name', 'doc', 'companyId'] }),
 
         // ─── Profile pictures ───
         avatars: {

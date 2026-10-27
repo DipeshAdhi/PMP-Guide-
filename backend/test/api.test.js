@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 
 process.env.DB_DRIVER = process.env.TEST_DB_DRIVER || 'memory';
 process.env.DB_NAME = 'pm_ready_test';
+// Tests never send real email, whatever backend/.env says
+process.env.SMTP_HOST = '';
+process.env.APP_URL = 'http://localhost:4000';
 process.env.SUPER_ADMIN_EMAIL = 'boss@pmready.test';
 process.env.ADMIN_EMAILS = '';
 process.env.GOOGLE_CLIENT_ID = 'test-client.apps.googleusercontent.com';
@@ -13,11 +16,11 @@ const { config } = await import('../src/config.js');
 const { openDatabase } = await import('../src/db/index.js');
 const { createApp } = await import('../src/server.js');
 
-let server, base, db, mailer;
+let server, base, db, mailer, app;
 before(async () => {
     if (config.dbDriver === 'mongo') await dropTestDb();
     db = await openDatabase(config);
-    const app = createApp(db, { fetch: fakeGoogle });
+    app = createApp(db, { fetch: fakeGoogle });
     mailer = app.locals.mailer;
     server = app.listen(0);
     await new Promise(r => server.once('listening', r));
@@ -255,6 +258,83 @@ test('course progress syncs and counts finished modules', async () => {
     assert.equal((await cara('GET', '/api/me/course')).body.data.read[2], true);
 });
 
+const isoIn = n => { const d = new Date(Date.now() + n * 864e5); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+test('team lock, commenter role, comments, attachments', async () => {
+    // Ana's project gets a task for Cara, a milestone and a target end date
+    const g = (await ana('GET', `/api/projects/${projectId}`)).body;
+    const d = g.doc;
+    d.members.push({ id: 'mc', name: 'Cara', email: 'cara@test.dev' });
+    d.key = 'ANA';
+    d.items.push({ id: 't1', kind: 'item', number: 7, title: 'Write spec', status: 'todo', assigneeId: 'mc', dueDate: isoIn(1) });
+    d.milestones = [{ id: 'ms1', name: 'Beta', targetDate: isoIn(2), itemIds: ['t1'] }];
+    d.endDate = isoIn(5);
+    let v = (await ana('PUT', `/api/projects/${projectId}`, { doc: d, version: g.version })).body.version;
+
+    // Members can edit work but not the (locked) team
+    const c = (await cara('GET', `/api/projects/${projectId}`)).body;
+    c.doc.members.push({ id: 'mx', name: 'Sneaky', email: 'x@test.dev' });
+    assert.equal((await cara('PUT', `/api/projects/${projectId}`, { doc: c.doc, version: c.version })).body.error, 'team_locked');
+    c.doc.members.pop();
+    c.doc.items.find(i => i.id === 't1').title = 'Write the spec';
+    assert.equal((await cara('PUT', `/api/projects/${projectId}`, { doc: c.doc, version: c.version })).status, 200);
+
+    // Viewer can't comment; as Commenter, Ben can
+    assert.equal((await ben('POST', `/api/projects/${projectId}/comments`, { itemId: 't1', text: 'Hi' })).status, 403);
+    const benRow = (await ana('GET', `/api/projects/${projectId}/access`)).body.people.find(p => p.email === 'ben@acme.dev');
+    assert.equal((await ana('PATCH', `/api/projects/${projectId}/access/${benRow.id}`, { role: 'commenter' })).status, 200);
+    const posted = await ben('POST', `/api/projects/${projectId}/comments`, { itemId: 't1', text: 'Can we add the API section?' });
+    assert.equal(posted.status, 201);
+    assert.match(mailTo('cara@test.dev', 'comment').subject, /Ben commented on ANA-7/);
+    assert.equal((await ben('POST', `/api/projects/${projectId}/comments`, { text: 'Project-wide note' })).status, 201);
+    const list = (await cara('GET', `/api/projects/${projectId}/comments?itemId=t1`)).body;
+    assert.equal(list.comments.length, 1);
+    assert.equal(list.comments[0].author.name, 'Ben');
+    assert.deepEqual((await cara('GET', `/api/projects/${projectId}/comments?counts=1`)).body.counts, { t1: 1, _project: 1 });
+    assert.equal((await ben('PATCH', `/api/projects/${projectId}/comments/${posted.body.comment.id}`, { text: 'Edited' })).status, 200);
+    assert.equal((await cara('DELETE', `/api/projects/${projectId}/comments/${posted.body.comment.id}`)).status, 403);
+    assert.equal((await ana('DELETE', `/api/projects/${projectId}/comments/${posted.body.comment.id}`)).status, 200);
+    // Commenters still can't change the project
+    assert.equal((await ben('PUT', `/api/projects/${projectId}`, { doc: d, version: v })).status, 403);
+
+    // Attachments
+    const upload = (who, body, headers = {}) => fetch(`${base}/api/projects/${projectId}/files?itemId=t1&name=${encodeURIComponent('spec <draft>.html')}`, {
+        method: 'POST', body, headers: { 'Content-Type': 'text/html', Origin: base, 'X-PM-Upload': '1', Cookie: who, ...headers }
+    });
+    const cookieOf = async cl => { const r = await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify(cl) }); return r.headers.get('set-cookie').split(';')[0]; };
+    const caraCookie = await cookieOf({ email: 'cara@test.dev', password: 'password-3' });
+    const benCookie = await cookieOf({ email: 'ben@acme.dev', password: 'password-2' });
+    assert.equal((await upload(benCookie, '<b>x</b>')).status, 403);
+    assert.equal((await upload(caraCookie, '<b>x</b>', { 'X-PM-Upload': '' })).status, 400);
+    const up = await upload(caraCookie, '<script>alert(1)</script>');
+    assert.equal(up.status, 201);
+    const file = (await up.json()).file;
+    assert.equal(file.name, 'spec <draft>.html');
+    const dl = await fetch(`${base}/api/projects/${projectId}/files/${file.id}?inline=1`, { headers: { Cookie: benCookie } });
+    assert.equal(dl.status, 200);
+    // HTML is never served as a page
+    assert.equal(dl.headers.get('content-type'), 'application/octet-stream');
+    assert.match(dl.headers.get('content-disposition'), /^attachment;/);
+    assert.equal(await dl.text(), '<script>alert(1)</script>');
+    assert.equal((await fetch(`${base}/api/projects/${projectId}/files/${file.id}`)).status, 401);
+    assert.equal((await fetch(`${base}/api/projects/${projectId}/files/${file.id}`, { method: 'DELETE', headers: { Cookie: caraCookie, Origin: base } })).status, 200);
+});
+
+test('due-date reminders: once per date, to the assignee and to managers', async () => {
+    const r = app.locals.reminders;
+    const before = mailer.outbox.length;
+    const sent = await r.runOnce(isoIn(0));
+    assert.ok(sent >= 3);
+    const mails = mailer.outbox.slice(before);
+    assert.ok(mails.some(m => m.to === 'cara@test.dev' && /Due tomorrow: ANA-7 Write the spec/.test(m.subject)));
+    assert.ok(mails.some(m => m.to === 'ana@test.dev' && /Due in 2 days: Beta/.test(m.subject)));
+    assert.ok(mails.some(m => m.to === 'ana@test.dev' && /Due in 5 days: Renamed/.test(m.subject)));
+    assert.equal(await r.runOnce(isoIn(0)), 0);   // nothing twice
+    // On the day: "due today"
+    await r.runOnce(isoIn(1));
+    assert.ok(mailer.outbox.some(m => m.to === 'cara@test.dev' && /^Due today: ANA-7/.test(m.subject)));
+});
+
 test('admin dashboard numbers', async () => {
     assert.equal((await ana('GET', '/api/admin/stats')).status, 403);
     const r = await boss('POST', '/api/auth/register', { name: 'Boss', email: 'boss@pmready.test', password: 'password-4' });
@@ -282,7 +362,7 @@ test('admin dashboard numbers', async () => {
     assert.equal(detail.user.email, 'cara@test.dev');
     assert.equal(detail.projects[0].role, 'member');
     assert.equal(detail.course.modulesDone, 1);
-    assert.equal(detail.sessions.length, 1);
+    assert.ok(detail.sessions.length >= 1);
     assert.ok(detail.emails.some(e => e.kind === 'inviteProject'));
     const log = (await boss('GET', '/api/admin/emails')).body;
     assert.ok(log.total >= 10);

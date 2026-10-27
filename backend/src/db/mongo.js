@@ -1,6 +1,6 @@
 // MongoDB driver: one Collection object per table, used by repo.js.
 // Records carry a string `id`; it is stored as Mongo's `_id`.
-import { MongoClient } from 'mongodb';
+import { MongoClient, GridFSBucket } from 'mongodb';
 
 const toDb = rec => { const { id, ...rest } = rec; return { _id: id, ...rest }; };
 const fromDb = doc => { if (!doc) return null; const { _id, ...rest } = doc; return { id: _id, ...rest }; };
@@ -64,7 +64,33 @@ export async function connectMongo({ uri, dbName }) {
     // Accounts made before email confirmation existed count as confirmed
     await db.collection('users').updateMany({ emailVerified: { $exists: false } }, { $set: { emailVerified: true } });
 
-    const names = ['users', 'sessions', 'companies', 'companyMembers', 'projects', 'projectMembers', 'course', 'audit', 'emails', 'tokens', 'avatars'];
+    const names = ['users', 'sessions', 'companies', 'companyMembers', 'projects', 'projectMembers', 'course', 'audit', 'emails', 'tokens', 'avatars', 'comments', 'reminders'];
     const cols = Object.fromEntries(names.map(n => [n, collection(db.collection(n))]));
-    return { cols, close: () => client.close(), ping: () => db.command({ ping: 1 }) };
+    await Promise.all([
+        db.collection('comments').createIndex({ projectId: 1, itemId: 1, createdAt: 1 }),
+        db.collection('files.files').createIndex({ 'metadata.projectId': 1 })
+    ]);
+
+    // Attachments: GridFS keeps files of any size in MongoDB, in 255 KB chunks
+    const bucket = new GridFSBucket(db, { bucketName: 'files' });
+    const files = {
+        put: (id, buffer, metadata) => new Promise((resolve, reject) => {
+            const up = bucket.openUploadStreamWithId(id, metadata.name, { metadata });
+            up.on('error', reject).on('finish', resolve);
+            up.end(buffer);
+        }),
+        async get(id) {
+            const [f] = await bucket.find({ _id: id }).toArray();
+            if (!f) return null;
+            const chunks = [];
+            for await (const c of bucket.openDownloadStream(id)) chunks.push(c);
+            return { buffer: Buffer.concat(chunks), meta: f.metadata, length: f.length };
+        },
+        async remove(id) { try { await bucket.delete(id); } catch (e) { /* already gone */ } },
+        async totalForProject(projectId) {
+            const [r] = await db.collection('files.files').aggregate([{ $match: { 'metadata.projectId': projectId } }, { $group: { _id: null, n: { $sum: '$length' } } }]).toArray();
+            return r ? r.n : 0;
+        }
+    };
+    return { cols, files, close: () => client.close(), ping: () => db.command({ ping: 1 }) };
 }

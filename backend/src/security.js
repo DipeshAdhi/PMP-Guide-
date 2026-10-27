@@ -7,7 +7,10 @@ export function sameOriginWrites(req, res, next) {
     const origin = req.headers.origin;
     const host = req.headers.host;
     if (origin && new URL(origin).host !== host) return res.status(403).json({ error: 'bad_origin', message: 'Request blocked: wrong origin.' });
-    if (req.method !== 'DELETE' && !req.is('application/json')) return res.status(415).json({ error: 'json_only', message: 'Send JSON.' });
+    // File uploads send raw bytes, with a custom header that other sites can't add without permission
+    const upload = req.method === 'POST' && /^\/projects\/[^/]+\/files$/.test(req.path);
+    if (upload && req.headers['x-pm-upload'] !== '1') return res.status(400).json({ error: 'bad_upload', message: 'Upload with the app.' });
+    if (req.method !== 'DELETE' && !upload && !req.is('application/json')) return res.status(415).json({ error: 'json_only', message: 'Send JSON.' });
     next();
 }
 

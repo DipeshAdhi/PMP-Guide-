@@ -30,6 +30,18 @@ const TEMPLATES = {
         lines: [`${esc(v.inviter)} added you to the staff of <strong>${esc(v.company)}</strong> as <strong>${esc(v.role)}</strong>.`],
         button: ['Open PM Ready', v.link]
     }),
+    comment: v => ({
+        subject: `${v.who} commented on ${v.task}`,
+        lines: [`<strong>${esc(v.who)}</strong> commented on <strong>${esc(v.task)}</strong> in ${esc(v.project)}:`, `<span style="display:block;border-left:3px solid #E5E7EB;padding-left:12px;color:#374151">${esc(v.text).replace(/\n/g, '<br>')}</span>`],
+        button: ['Open the task', v.link]
+    }),
+    // Due-date reminders: when = 'soon' | 'today' | 'overdue'; what = 'task' | 'milestone' | 'project'
+    reminder: v => ({
+        subject: `${{ soon: `Due ${v.inDays === 1 ? 'tomorrow' : `in ${v.inDays} days`}`, today: 'Due today', overdue: 'Overdue' }[v.when]}: ${v.title}`,
+        lines: [`Hi ${esc(v.name)}, ${v.what === 'project' ? 'the project' : v.what === 'milestone' ? 'the milestone' : 'your task'} <strong>${esc(v.title)}</strong>${v.what === 'project' ? '' : ` in ${esc(v.project)}`} ${{ soon: `is due on <strong>${esc(v.date)}</strong>.`, today: '<strong>is due today</strong>.', overdue: `was due on <strong>${esc(v.date)}</strong> and isn't done yet.` }[v.when]}`,
+            v.extra ? esc(v.extra) : 'Update its status in PM Ready when it\'s done, or change the date if the plan has moved.'],
+        button: [v.what === 'task' ? 'Open the task' : 'Open the project', v.link]
+    }),
     verify: v => ({
         subject: 'Confirm your email for PM Ready',
         lines: [`Hi ${esc(v.name)}, confirm this is your email address. Invitations sent to it open only after you confirm.`, 'The link works for 24 hours.'],

@@ -15,6 +15,8 @@ import { courseRoutes } from './routes/course.js';
 import { adminRoutes } from './routes/admin.js';
 import { userRoutes } from './routes/users.js';
 import { googleRoutes, googleEnabled } from './routes/google.js';
+import { projectExtraRoutes } from './routes/project-extras.js';
+import { createReminders } from './reminders.js';
 
 const SITE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -23,6 +25,7 @@ export function createApp(db, options = {}) {
     const mailer = db.mailer || createMailer(repo);
     const app = express();
     app.locals.mailer = mailer;
+    app.locals.reminders = createReminders(repo, mailer);
     app.disable('x-powered-by');
     app.set('trust proxy', config.trustProxy);
 
@@ -46,6 +49,7 @@ export function createApp(db, options = {}) {
     api.use('/auth/google', googleRoutes(repo, { fetchImpl: options.fetch }));
     api.use('/auth', authRoutes(repo, mailer));
     api.use('/companies', companyRoutes(repo, mailer));
+    api.use('/projects/:id', projectExtraRoutes(repo, mailer));
     api.use('/projects', projectRoutes(repo, mailer));
     api.use('/me/course', courseRoutes(repo));
     api.use('/admin', adminRoutes(repo));
@@ -80,7 +84,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
         process.exit(1);
     }
     // Express 5 calls this with an error too (e.g. the port is taken)
-    const server = createApp(db).listen(config.port, config.host, async err => {
+    const app = createApp(db);
+    const server = app.listen(config.port, config.host, async err => {
         if (err) {
             console.error(err.code === 'EADDRINUSE'
                 ? `\nPort ${config.port} is already in use: PM Ready (or another app) is already running there.\n  Open http://localhost:${config.port}, or stop the other one (Ctrl+C in its terminal), or set PORT in backend/.env.\n`
@@ -94,6 +99,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
         if (!config.superAdminEmail) console.log('Tip: set SUPER_ADMIN_EMAIL in backend/.env to your email to get the admin dashboard.');
         console.log(`Email: ${config.smtp.host ? `${config.smtp.host}:${config.smtp.port}` : 'printed here (no SMTP_HOST)'} · Google sign-in: ${config.google.clientId && config.google.clientSecret ? 'on' : 'off (see backend/SETUP.md)'}`);
     });
+    if (process.env.REMINDERS !== 'off') app.locals.reminders.start();
     const stop = async () => { server.close(); await db.close(); process.exit(0); };
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);

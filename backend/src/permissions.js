@@ -3,7 +3,7 @@
 
    Platform role (our company):  admin · user
    Company roles:                owner · admin · member
-   Project roles:                owner · manager · member · viewer
+   Project roles:                owner · manager · member · commenter · viewer
 
    A project's effective role is the higher of
      • the person's own project role, and
@@ -11,13 +11,15 @@
    =================================================================== */
 import { HttpError } from './security.js';
 
-export const PROJECT_ROLES = ['viewer', 'member', 'manager', 'owner'];
+export const PROJECT_ROLES = ['viewer', 'commenter', 'member', 'manager', 'owner'];
 export const COMPANY_ROLES = ['member', 'admin', 'owner'];
 const rank = (list, role) => list.indexOf(role);
 
 export const PROJECT_CAN = {
     read: 'viewer',          // open the project, download, export
+    comment: 'commenter',    // write comments on tasks and the project
     edit: 'member',          // change work items, plans, everything in the project document
+    manageTeam: 'manager',   // change the team list when the team is locked
     manageAccess: 'manager', // add people, change their access, remove them
     delete: 'owner'          // delete the project (company owners/admins too)
 };
@@ -50,7 +52,7 @@ export async function requireProject(repo, user, projectId, action) {
     // Not found and not allowed look the same, so ids can't be probed
     if (!access) throw new HttpError(404, 'not_found', 'Project not found.');
     if (!can(access, action)) {
-        const msg = { edit: 'You have view-only access to this project.', manageAccess: 'Only the project owner or a manager can change who has access.', delete: 'Only the project owner can delete it.' }[action] || 'Not allowed.';
+        const msg = { edit: 'You have view-only access to this project.', comment: 'You can view this project but not comment.', manageAccess: 'Only the project owner or a manager can change who has access.', delete: 'Only the project owner can delete it.' }[action] || 'Not allowed.';
         throw new HttpError(403, 'forbidden', msg);
     }
     return access;

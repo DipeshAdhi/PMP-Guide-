@@ -1,7 +1,7 @@
 // Projects: list, create, open, save (with version check), delete, and who has access
 import { Router } from 'express';
 import { requireUser, avatarUrl } from '../auth.js';
-import { requireProject, requireCompany, canGrant, PROJECT_ROLES } from '../permissions.js';
+import { requireProject, requireCompany, canGrant, can, PROJECT_ROLES } from '../permissions.js';
 import { EMAIL, cleanEmail, bad, HttpError, rateLimit } from '../security.js';
 import { newId } from '../db/repo.js';
 import { notifyMember, accountReady } from '../invites.js';
@@ -95,9 +95,17 @@ export function projectRoutes(repo, mailer) {
     });
 
     r.put('/:id', async (req, res) => {
-        await requireProject(repo, req.user, req.params.id, 'edit');
+        const access = await requireProject(repo, req.user, req.params.id, 'edit');
         const { doc, version } = req.body;
         checkDoc(doc);
+        // The team list and team settings belong to the owner and managers unless they unlock them
+        const before = access.project.doc;
+        const locked = before.settings?.team?.locked !== false;
+        const teamChanged = JSON.stringify(before.members || []) !== JSON.stringify(doc.members || [])
+            || JSON.stringify(before.settings?.team || null) !== JSON.stringify(doc.settings?.team || null);
+        if (teamChanged && !can(access, 'manageTeam') && (locked || JSON.stringify(before.settings?.team || null) !== JSON.stringify(doc.settings?.team || null))) {
+            throw new HttpError(403, 'team_locked', 'Only the project owner or a manager can change the team.');
+        }
         if (!Number.isInteger(version)) throw bad('Missing version.');
         doc.id = req.params.id;
         delete doc.updatedAt;

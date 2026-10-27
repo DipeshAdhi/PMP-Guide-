@@ -60,7 +60,14 @@ function collection() {
 }
 
 export async function connectMemory() {
-    const names = ['users', 'sessions', 'companies', 'companyMembers', 'projects', 'projectMembers', 'course', 'audit', 'emails', 'tokens', 'avatars'];
+    const names = ['users', 'sessions', 'companies', 'companyMembers', 'projects', 'projectMembers', 'course', 'audit', 'emails', 'tokens', 'avatars', 'comments', 'reminders'];
     const cols = Object.fromEntries(names.map(n => [n, collection()]));
-    return { cols, close: async () => {}, ping: async () => ({ ok: 1 }) };
+    const blobs = new Map();
+    const files = {
+        put: async (id, buffer, metadata) => { blobs.set(id, { buffer: Buffer.from(buffer), meta: metadata, length: buffer.length }); },
+        get: async id => blobs.get(id) || null,
+        remove: async id => { blobs.delete(id); },
+        totalForProject: async projectId => [...blobs.values()].filter(b => b.meta.projectId === projectId).reduce((n, b) => n + b.length, 0)
+    };
+    return { cols, files, close: async () => {}, ping: async () => ({ ok: 1 }) };
 }
