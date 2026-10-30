@@ -17,7 +17,8 @@
      tokens          { id (= sha256 of the link token), kind: verify|reset|invite, email, userId,
                        meta, createdAt, expiresAt, usedAt }
      avatars         { id (= userId), mime, data (base64, ≤ 300 KB), updatedAt }   users.avatarAt marks a picture
-     comments        { id, projectId, itemId | null (null = project discussion), userId, text, createdAt, editedAt }
+     comments        { id, projectId, itemId | null (null = project discussion), userId, text, mentions: [email],
+                       resolved, resolvedBy, resolvedAt, createdAt, editedAt }
      reminders       { id (= project:item:kind:date), projectId, sentAt }   so each reminder goes out once
      files (GridFS)  file bytes + metadata { projectId, itemId, name, type, size, uploadedBy }
 
@@ -157,12 +158,21 @@ export function createRepo({ cols, files }) {
             add: c => comments.insert(c),
             byId: id => comments.findOne({ id }),
             forItem: (projectId, itemId) => comments.find({ projectId, itemId: itemId || null }, { sort: { createdAt: 1 }, limit: 500 }),
-            async countsFor(projectId) {
-                const rows = await comments.find({ projectId }, { fields: ['itemId'] });
-                const out = {};
-                rows.forEach(r => { const k = r.itemId || '_project'; out[k] = (out[k] || 0) + 1; });
-                return out;
+            // Per task: all comments, unresolved ones, and unresolved ones mentioning `email`
+            async countsFor(projectId, email) {
+                const rows = await comments.find({ projectId }, { fields: ['itemId', 'resolved', 'mentions'] });
+                const counts = {}, open = {}, mine = {};
+                rows.forEach(r => {
+                    const k = r.itemId || '_project';
+                    counts[k] = (counts[k] || 0) + 1;
+                    if (!r.resolved) {
+                        open[k] = (open[k] || 0) + 1;
+                        if (email && (r.mentions || []).includes(email)) mine[k] = (mine[k] || 0) + 1;
+                    }
+                });
+                return { counts, open, mine };
             },
+            mentioning: (projectId, email) => comments.find({ projectId, mentions: email, resolved: { $ne: true } }, { sort: { createdAt: -1 }, limit: 100 }),
             update: (id, patch) => comments.update({ id }, patch),
             remove: id => comments.remove({ id })
         },

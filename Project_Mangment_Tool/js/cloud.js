@@ -84,11 +84,12 @@
         }
     };
 
-    PMT.ROLE_LABELS = { owner: 'Owner', manager: 'Manager', member: 'Member', viewer: 'Viewer' };
+    PMT.ROLE_LABELS = { owner: 'Owner', manager: 'Manager', member: 'Member', commenter: 'Commenter', viewer: 'Viewer' };
     PMT.ROLE_HELP = {
         owner: 'Everything, including deleting the project',
         manager: 'Edit everything and manage who has access',
         member: 'Edit work items and plans',
+        commenter: 'See, download and comment; no changes',
         viewer: 'See and download, no changes'
     };
 

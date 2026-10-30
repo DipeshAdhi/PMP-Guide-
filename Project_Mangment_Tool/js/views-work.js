@@ -28,7 +28,7 @@
             const tiles = [
                 `<div class="card kpi"><div class="n">${pct}%</div><div class="l">${done} of ${work.length} work items done</div><div class="bar" style="margin-top: 0.5rem;"><div style="width:${pct}%"></div></div></div>`,
                 `<div class="card kpi"><div class="n">${work.filter(i => i.status === 'doing').length}</div><div class="l">in progress</div></div>`,
-                `<div class="card kpi"><div class="n">${work.filter(i => !i.assigneeId && i.status !== 'done').length}</div><div class="l">open items not assigned</div></div>`
+                `<div class="card kpi"><div class="n">${work.filter(i => !A.assignees(i).length && i.status !== 'done').length}</div><div class="l">open items not assigned</div></div>`
             ];
             if (F.iterations) {
                 const it = A.activeIteration();
@@ -44,13 +44,18 @@
                 const late = last && s.finishDate > last.targetDate;
                 tiles.push(`<div class="card kpi"><div class="n" style="font-size: 1.3rem;">${D.fmt(s.finishDate, { day: 'numeric', month: 'short', year: 'numeric' })}</div><div class="l">forecast finish${last ? ` · target ${D.fmt(last.targetDate)}${late ? ' <strong style="color: var(--bad);">(late)</strong>' : ''}` : ''}</div></div>`);
             }
+            if (P.endDate) {
+                const left = D.daysBetween(D.todayISO(), P.endDate);
+                const open = work.filter(i => i.status !== 'done').length;
+                tiles.push(`<div class="card kpi"><div class="n" style="font-size: 1.3rem; ${left < 0 && open ? 'color: var(--bad);' : ''}">${D.fmt(P.endDate, { day: 'numeric', month: 'short', year: 'numeric' })}</div><div class="l">target completion · ${open ? (left < 0 ? `${-left} days late, ${open} open` : left === 0 ? 'today' : `${left} days left`) : 'all work done ✓'}</div></div>`);
+            }
             if (F.flowMetrics) {
                 const fs = flowStats();
                 tiles.push(`<div class="card kpi"><div class="n">${fs.avg == null ? '—' : fs.avg.toFixed(1) + 'd'}</div><div class="l">average cycle time · ${fs.throughput} done in 14 days</div></div>`);
             }
 
             const workload = P.members.map(m => {
-                const mine = work.filter(i => i.assigneeId === m.id && i.status !== 'done');
+                const mine = work.filter(i => A.isAssigned(i, m.id) && i.status !== 'done');
                 return { m, open: mine.length, doing: mine.filter(i => i.status === 'doing').length, size: F.points ? `${pts(mine)} pt` : F.schedule ? `${days(mine)}d` : '' };
             });
             const nextMs = F.milestones ? (() => {
@@ -62,12 +67,22 @@
                 }).filter(x => !x.reached).slice(0, 3);
             })() : [];
             const risks = P.risks.filter(r => r.status === 'open').sort((a, b) => b.probability * b.impact - a.probability * a.impact).slice(0, 3);
+            const focus = work.filter(i => i.status !== 'done').sort(A.byPriority).slice(0, 6);
+            const me = A.myMemberId();
+            const due = A.dueSoon(null, 7).slice(0, 8);
+            const focusRow = i => `<button class="focus-row" data-act="openItem" data-id="${i.id}">${A.prioBadge(i)}<span class="key">${A.keyOf(i)}</span><span class="focus-t">${esc(i.title)}</span>${i.dueDate ? A.dueLabel(i) : ''}${A.avatars(i)}</button>`;
 
             return {
                 sub: P.description || `Started ${D.fmt(P.startDate, { day: 'numeric', month: 'short', year: 'numeric' })}`,
                 html: `
                 <div class="grid grid-4" style="margin-bottom: 1rem;">${tiles.join('')}</div>
                 ${!work.length ? `<div class="card empty" style="margin-bottom: 1rem;"><div class="big">📋</div><h3>Add your first work item</h3><p>Break the project into pieces of work, then assign and track them.</p><p style="margin-top: 0.8rem;">${A.F.hierarchy ? '<button class="btn btn-ghost" data-act="newGroup">＋ Deliverable</button> ' : ''}<button class="btn btn-primary" data-act="newItem">＋ Work item</button></p></div>` : ''}
+                ${work.length ? `<div class="grid grid-2" style="margin-bottom: 1rem;">
+                    <div class="card"><h3>🎯 Top priorities</h3>${focus.length ? focus.map(focusRow).join('') : '<p class="muted">All work is done. 🎉</p>'}
+                        <p style="margin-top: 0.6rem;"><a href="#board" data-act="boardByPriority">See the board by priority →</a></p></div>
+                    <div class="card"><h3>⏰ Due soon &amp; overdue</h3>${due.length ? due.map(i => focusRow(i).replace('class="focus-row"', `class="focus-row ${me && A.isAssigned(i, me) ? 'mine' : ''}"`)).join('') : '<p class="muted">Nothing due in the next 7 days.</p>'}
+                        <p class="muted small" style="margin-top: 0.6rem;">${me ? 'Highlighted: yours. ' : ''}${PMT.cloud ? `Assignees get email reminders ${A.P.settings.reminders?.enabled === false ? '(switched off in Settings)' : 'before the due date'}.` : 'Email reminders work with the PM Ready server.'}</p></div>
+                </div>` : ''}
                 <div class="grid grid-2">
                     <div class="card"><h3>How this project runs</h3>
                         <p class="muted small" style="margin-bottom: 0.5rem;">${PMT.methodIcon(P.method)} ${esc(PMT.methodName(P.method))}. Change it in <a href="#settings">Settings</a>.</p>
@@ -80,10 +95,13 @@
                     ${F.milestones ? `<div class="card"><h3>Next milestones</h3>${nextMs.length ? nextMs.map(x => `<div style="display: flex; justify-content: space-between; gap: 0.6rem; padding: 0.45rem 0; border-bottom: 1px solid var(--line-2);"><span>◆ ${esc(x.m.name)}<div class="muted small">${x.doneN}/${x.n} items done</div></span><span class="small" style="text-align: right;">${x.m.targetDate ? `Target ${D.fmt(x.m.targetDate)}` : ''}${x.forecast ? `<div class="${x.m.targetDate && x.forecast > x.m.targetDate ? '' : 'muted'}" style="${x.m.targetDate && x.forecast > x.m.targetDate ? 'color: var(--bad); font-weight: 600;' : ''}">Forecast ${D.fmt(x.forecast)}</div>` : ''}</span></div>`).join('') : '<p class="muted">All milestones reached, or none set.</p>'}<p style="margin-top: 0.6rem;"><a href="#milestones">All milestones →</a></p></div>` : ''}
                     <div class="card"><h3>Top risks</h3>${risks.length ? risks.map(r => `<div style="display: flex; justify-content: space-between; gap: 0.6rem; padding: 0.4rem 0; border-bottom: 1px solid var(--line-2);"><span>${esc(r.title)}</span><span class="pill ${r.probability * r.impact >= 15 ? 'crit' : r.probability * r.impact >= 8 ? 'doing' : ''}">${r.probability * r.impact}</span></div>`).join('') : '<p class="muted">No open risks.</p>'}<p style="margin-top: 0.6rem;"><a href="#risks">Risk register →</a></p></div>
                     <div class="card"><h3>Recent activity</h3>${P.activity.slice(-8).reverse().map(a => `<div style="padding: 0.35rem 0; border-bottom: 1px solid var(--line-2); font-size: 0.86rem;">${esc(a.text)}<div class="muted small">${new Date(a.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</div></div>`).join('')}</div>
+                    <div class="card">${A.commentsBox(null, 'Project discussion')}</div>
                 </div>`
             };
-        }
+        },
+        mount(root) { A.wireComments(root); }
     });
+    A.action('boardByPriority', () => { A.state.boardSort = 'priority'; location.hash = '#board'; });
 
     // ══════════════════════════ Work ══════════════════════════
     A.state.showDone = true;
@@ -103,11 +121,11 @@
         const F = A.F, m = A.member(i.assigneeId), iter = F.iterations && i.iterationId ? A.P.iterations.find(x => x.id === i.iterationId) : null;
         return `<tr class="clickable ${i.status === 'done' ? 'is-done' : ''}" data-act="openItem" data-id="${i.id}">
             ${opts.rankCell || ''}
-            <td style="${opts.depth ? `padding-left: ${0.8 + opts.depth * 1.4}rem;` : ''}">${opts.depth ? '<span class="muted" aria-hidden="true">↳ </span>' : ''}${opts.tree && A.code(i) ? `<span class="mono muted small" style="margin-right: 0.4rem;">${A.code(i)}</span>` : ''}<span class="key">${A.keyOf(i)}</span> <span class="t">${esc(i.title)}</span>
+            <td style="${opts.depth ? `padding-left: ${0.8 + opts.depth * 1.4}rem;` : ''}">${opts.depth ? '<span class="muted" aria-hidden="true">↳ </span>' : ''}${opts.tree && A.code(i) ? `<span class="mono muted small" style="margin-right: 0.4rem;">${A.code(i)}</span>` : ''}${A.prioBadge(i)} <span class="key">${A.keyOf(i)}</span> <span class="t">${esc(i.title)}</span> ${A.riskBadge(i)}
                 <div class="muted small">${[!opts.tree && i.parentId && !A.isSubtask(i) ? `📁 ${esc(A.groupName(i))}` : '', !opts.tree && A.isSubtask(i) ? `Subtask of ${A.keyOf(A.item(i.parentId))}` : '', A.subtasksOf(i.id).length ? `☑ ${A.subtasksOf(i.id).filter(x => x.status === 'done').length}/${A.subtasksOf(i.id).length} subtasks` : '', i.type === 'bug' ? '🐞 Bug' : i.type === 'story' ? 'Story' : '', (i.deps || []).length && F.schedule ? `after ${i.deps.length} item${i.deps.length > 1 ? 's' : ''}` : '', iter ? `🔁 ${esc(iter.name)}` : ''].filter(Boolean).join(' · ')}</div></td>
             ${F.moscow ? `<td><span class="pill ${i.moscow || 'S'}">${MOSCOW[i.moscow || 'S']}</span></td>` : ''}
             <td class="mono small">${sizeOf(i) || '<span class="muted">—</span>'}</td>
-            <td><span style="display: inline-flex; align-items: center; gap: 0.4rem;">${avatar(m)}<span class="small">${m ? esc(m.name) : '<span class="muted">Unassigned</span>'}</span></span></td>
+            <td><span style="display: inline-flex; align-items: center; gap: 0.4rem;">${A.avatars(i)}<span class="small">${(() => { const ids = A.assignees(i); return ids.length ? esc(A.member(ids[0]).name) + (ids.length > 1 ? ` +${ids.length - 1}` : '') : '<span class="muted">Unassigned</span>'; })()}</span></span></td>
             <td>${statusPill(i.status)}</td>
             ${opts.endCell || ''}
         </tr>`;
@@ -293,23 +311,27 @@
     }
 
     // Quick filters (Jira-style): search, people, deliverable/epic, type, priority, due
-    A.state.bf = { q: '', people: [], group: '', type: '', prio: '', due: '' };
+    A.state.bf = { q: '', people: [], group: '', type: '', prio: '', pr: '', due: '' };
+    A.state.boardSort = A.state.boardSort || 'rank';
     const today = () => D.todayISO();
     const weekEnd = () => D.addDays(today(), 7);
     const topGroupOf = i => { let x = i; while (x && x.parentId && A.item(x.parentId) && A.item(x.parentId).kind !== 'group') x = A.item(x.parentId); return x && x.parentId ? x.parentId : ''; };
     function boardMatch(i) {
         const f = A.state.bf;
         if (f.q && !`${A.keyOf(i)} ${i.title}`.toLowerCase().includes(f.q.toLowerCase())) return false;
-        if (f.people.length && !f.people.includes(i.assigneeId || 'none')) return false;
+        if (f.people.length) { const who = A.assignees(i); if (!f.people.some(p => p === 'none' ? !who.length : who.includes(p))) return false; }
         if (f.group && topGroupOf(i) !== f.group) return false;
         if (f.type && (f.type === 'subtask' ? !A.isSubtask(i) : (A.isSubtask(i) || (i.type || 'task') !== f.type))) return false;
         if (f.prio && (i.moscow || 'S') !== f.prio) return false;
+        if (f.pr === 'top' ? !['highest', 'high'].includes(A.prio(i)) : f.pr && A.prio(i) !== f.pr) return false;
+        if (f.due === 'risky' && !['high', 'medium'].includes(A.taskRisk(i).level)) return false;
         if (f.due === 'overdue' && !(i.dueDate && i.dueDate < today() && i.status !== 'done')) return false;
         if (f.due === 'week' && !(i.dueDate && i.dueDate >= today() && i.dueDate <= weekEnd())) return false;
         if (f.due === 'none' && i.dueDate) return false;
         return true;
     }
-    const filtersOn = () => { const f = A.state.bf; return !!(f.q || f.people.length || f.group || f.type || f.prio || f.due); };
+    const filtersOn = () => { const f = A.state.bf; return !!(f.q || f.people.length || f.group || f.type || f.prio || f.pr || f.due); };
+    const SORTS = { rank: (a, b) => (a.rank ?? 0) - (b.rank ?? 0), priority: A.byPriority, due: (a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || A.byPriority(a, b) };
 
     A.register('board', {
         render() {
@@ -319,7 +341,7 @@
             const cols = scope === 'iteration' ? ['todo', 'doing', 'review', 'done'] : ['backlog', 'todo', 'doing', 'review', 'done'];
             let scoped = A.ranked();
             if (scope === 'iteration') scoped = active ? scoped.filter(i => i.iterationId === active.id) : [];
-            const items = scoped.filter(boardMatch);
+            const items = scoped.filter(boardMatch).sort(SORTS[A.state.boardSort] || SORTS.rank);
             const limit = Number(A.P.settings.wipLimit) || 3;
             const doingAll = A.work().filter(i => i.status === 'doing').length;
 
@@ -327,15 +349,25 @@
                 const g = A.item(i.parentId);
                 const ci = cols.indexOf(i.status);
                 return `<div class="kcard" draggable="true" data-id="${i.id}" style="--g:${g ? PMT.ui.colorFor(g.id) : 'var(--line)'}">
-                    <div class="k-top"><span><span class="key">${A.keyOf(i)}</span> ${A.isSubtask(i) ? `↳ ${A.keyOf(g)}` : g ? esc(g.title) : ''}</span><span>${i.type === 'bug' ? '🐞' : ''}</span></div>
+                    <div class="k-top"><span><span class="key">${A.keyOf(i)}</span> ${A.isSubtask(i) ? `↳ ${A.keyOf(g)}` : g ? esc(g.title) : ''}</span><span>${i.type === 'bug' ? '🐞' : ''}${A.prioBadge(i)}</span></div>
                     <button class="k-title" data-act="openItem" data-id="${i.id}">${esc(i.title)}</button>
+                    ${(() => {
+                        const cl = i.checklist || [], subs = A.subtasksOf(i.id), n = A.commentCounts[i.id] || 0, att = (i.files || []).length + (i.links || []).length;
+                        const bits = [A.riskBadge(i),
+                            subs.length ? `<span class="k-meta" title="Subtasks done">↳ ${subs.filter(x => x.status === 'done').length}/${subs.length}</span>` : '',
+                            cl.length ? `<span class="k-meta ${cl.every(c => c.done) ? 'ok' : ''}" title="Checklist">☑ ${cl.filter(c => c.done).length}/${cl.length}</span>` : '',
+                            att ? `<span class="k-meta" title="Links and files">📎 ${att}</span>` : '',
+                            n ? `<span class="k-meta" title="${A.commentOpen[i.id] || 0} open of ${n} comments">💬 ${A.commentOpen[i.id] || 0}/${n}</span>` : '',
+                            A.mentionsMine[i.id] ? `<span class="k-meta mention" title="You are mentioned and it isn't resolved">@ ${A.mentionsMine[i.id]}</span>` : ''].filter(Boolean);
+                        return bits.length ? `<div class="k-metas">${bits.join('')}</div>` : '';
+                    })()}
                     <div class="k-foot">
                         ${F.moscow ? `<span class="pill ${i.moscow || 'S'}">${(i.moscow || 'S')}</span>` : ''}
                         ${sizeOf(i) ? `<span class="pill">${sizeOf(i)}</span>` : ''}
                         ${i.dueDate ? `<span class="pill ${i.status !== 'done' && i.dueDate < today() ? 'crit' : ''}" title="Due ${D.fmt(i.dueDate, { day: 'numeric', month: 'short', year: 'numeric' })}">📅 ${D.fmt(i.dueDate)}</span>` : ''}
                         <button class="icon-btn" data-act="moveCard" data-id="${i.id}" data-dir="-1" ${ci <= 0 ? 'disabled' : ''} aria-label="Move ${esc(i.title)} left">◀</button>
                         <button class="icon-btn" data-act="moveCard" data-id="${i.id}" data-dir="1" ${ci === cols.length - 1 ? 'disabled' : ''} aria-label="Move ${esc(i.title)} right">▶</button>
-                        ${avatar(A.member(i.assigneeId))}
+                        ${A.avatars(i)}
                     </div></div>`;
             };
 
@@ -354,7 +386,9 @@
                 ${A.groups().length ? `<select class="select" data-change="bfSet" data-k="group" aria-label="Filter by ${esc(A.groupWord().toLowerCase())}"><option value="">All ${esc(F.wbs ? 'deliverables' : 'epics')}</option>${A.groups().map(g => `<option value="${g.id}" ${f.group === g.id ? 'selected' : ''}>${esc(g.title)}</option>`).join('')}</select>` : ''}
                 <select class="select" data-change="bfSet" data-k="type" aria-label="Filter by type"><option value="">All types</option>${[['task', 'Tasks'], ['story', 'Stories'], ['bug', 'Bugs'], ['subtask', 'Subtasks']].map(([k, l]) => `<option value="${k}" ${f.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
                 ${F.moscow ? `<select class="select" data-change="bfSet" data-k="prio" aria-label="Filter by priority"><option value="">All priorities</option>${Object.entries(MOSCOW).map(([k, l]) => `<option value="${k}" ${f.prio === k ? 'selected' : ''}>${l}</option>`).join('')}</select>` : ''}
-                <select class="select" data-change="bfSet" data-k="due" aria-label="Filter by due date"><option value="">Any due date</option>${[['overdue', 'Overdue'], ['week', 'Due in 7 days'], ['none', 'No due date']].map(([k, l]) => `<option value="${k}" ${f.due === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+                <select class="select" data-change="bfSet" data-k="pr" aria-label="Filter by priority"><option value="">Any priority</option><option value="top" ${f.pr === 'top' ? 'selected' : ''}>⇈↑ Highest + High</option>${Object.entries(PMT.PRIORITY).map(([k, p]) => `<option value="${k}" ${f.pr === k ? 'selected' : ''}>${p.icon} ${p.label}</option>`).join('')}</select>
+                <select class="select" data-change="bfSet" data-k="due" aria-label="Filter by due date or risk"><option value="">Any due date</option>${[['overdue', 'Overdue'], ['week', 'Due in 7 days'], ['none', 'No due date'], ['risky', '⚠ At risk']].map(([k, l]) => `<option value="${k}" ${f.due === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+                <select class="select" data-change="boardSort" aria-label="Sort cards"><option value="rank" ${A.state.boardSort === 'rank' ? 'selected' : ''}>Sort: board order</option><option value="priority" ${A.state.boardSort === 'priority' ? 'selected' : ''}>Sort: priority</option><option value="due" ${A.state.boardSort === 'due' ? 'selected' : ''}>Sort: due date</option></select>
                 ${filtersOn() ? `<span class="small muted">Showing ${items.length} of ${scoped.length}</span><button class="btn btn-ghost btn-sm" data-act="bfClear">Clear filters</button>` : ''}
             </div>`;
 
@@ -406,7 +440,8 @@
         document.querySelector(`[data-act="bfPerson"][data-v="${v}"]`)?.focus();
     });
     A.action('bfSet', el => { A.state.bf[el.dataset.k] = el.value; A.render(); });
-    A.action('bfClear', () => { A.state.bf = { q: '', people: [], group: '', type: '', prio: '', due: '' }; A.render(); });
+    A.action('bfClear', () => { A.state.bf = { q: '', people: [], group: '', type: '', prio: '', pr: '', due: '' }; A.render(); });
+    A.action('boardSort', el => { A.state.boardSort = el.value; A.render(); });
     A.action('moveCard', el => {
         const it = A.item(el.dataset.id);
         const cols = boardScope() === 'iteration' ? ['todo', 'doing', 'review', 'done'] : ['backlog', 'todo', 'doing', 'review', 'done'];

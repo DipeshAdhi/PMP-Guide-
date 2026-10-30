@@ -35,6 +35,11 @@ const TEMPLATES = {
         lines: [`<strong>${esc(v.who)}</strong> commented on <strong>${esc(v.task)}</strong> in ${esc(v.project)}:`, `<span style="display:block;border-left:3px solid #E5E7EB;padding-left:12px;color:#374151">${esc(v.text).replace(/\n/g, '<br>')}</span>`],
         button: ['Open the task', v.link]
     }),
+    mention: v => ({
+        subject: `${v.who} mentioned you${v.task ? ` on ${v.task}` : ` in ${v.project}`}`,
+        lines: [`<strong>${esc(v.who)}</strong> mentioned you ${v.task ? `on <strong>${esc(v.task)}</strong> in ${esc(v.project)}` : `in the <strong>${esc(v.project)}</strong> discussion`}:`, `<span style="display:block;border-left:3px solid #FFB700;padding-left:12px;color:#374151">${esc(v.text).replace(/\n/g, '<br>')}</span>`, 'Reply in PM Ready, and mark it resolved when it\'s dealt with.'],
+        button: [v.task ? 'Open the task' : 'Open the project', v.link]
+    }),
     // Due-date reminders: when = 'soon' | 'today' | 'overdue'; what = 'task' | 'milestone' | 'project'
     reminder: v => ({
         subject: `${{ soon: `Due ${v.inDays === 1 ? 'tomorrow' : `in ${v.inDays} days`}`, today: 'Due today', overdue: 'Overdue' }[v.when]}: ${v.title}`,

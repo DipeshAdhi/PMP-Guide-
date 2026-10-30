@@ -66,6 +66,38 @@ Dates the user sets take priority. Items without dates are placed automatically 
 - **WBS list and WBS chart:** the Work view switches between the list and an org-chart style tree (project → deliverables → work packages → subtasks), coloured by status.
 - **Team:** name, role, and **email** per person. **Invite** is a placeholder that records "Invite pending" until accounts exist. Template teams get example.com addresses to replace.
 
+## Pre-planning (SRS)
+
+Every project has a **Pre-planning (SRS)** page (after Overview), following the IEEE 830 outline:
+
+1. **Introduction:** purpose, scope, definitions, references, overview
+2. **General description:** product perspective, functions, users, constraints, assumptions
+3. **Specific requirements:** functional (FR-1…: description, inputs, processing, outputs, acceptance criteria, priority, source), non-functional (NFR-1…: category, fit criterion), external interfaces
+
+**Part B: Project requirements** (the standard keeps these out of the SRS itself, so the document shows them as a separate part): B1 cost (lines, categories, contingency, total), B2 delivery schedule, B3 reporting procedures, B4 organisation chart (roles, people, "reports to"; can start from the team), B5 development method (from the methodology), B6 quality assurance, B7 verification & validation criteria per requirement, B8 acceptance procedures and criteria.
+
+- **📄 SRS document:** Print / Save as PDF, Word (.doc), or web page, with a traceability table and sign-off block.
+- **Create work from requirements:** each FR/NFR becomes a work item under "Requirements (SRS)" (FR = story, NFR = task) with matching priority; its acceptance criteria and V&V criteria become the task's checklist; the requirement links to the task (traceability).
+- **Create milestones** from the delivery schedule; changing a date moves the milestone.
+
+## Several assignees (RACI) and @mentions
+
+- In the task editor, **People (RACI)**: click a person to cycle R → A → C → I. Everyone marked **R** is an assignee: shown as stacked avatars, matched by the board's person filter, counted in workload, and sent due-date reminders. The main assignee is always R. More than one A shows a warning.
+- **@mentions** in comments: type `@` to pick someone on the project (team members with an email and people with access). They get an email; the name shows as a tag. Each comment has **✓ Resolve** / Reopen; resolved comments fold away ("Show N resolved").
+- **🔔** in the top bar: your unresolved mentions in this project, with Open and Resolve. Cards show **@ n** when you're mentioned and 💬 open/total comments.
+
+## Priorities, reminders, and task details
+
+- **Priority** on every task: ⇈ Highest · ↑ High · = Medium · ↓ Low · ⇊ Lowest (separate from MoSCoW). Shown on cards and lists; the board filters by priority and sorts by board order, priority, or due date. The Overview lists the **top priorities** and what is **due soon or overdue** (your own tasks highlighted).
+- **Email reminders** (server mode, Settings → Email reminders): assignees of tasks and subtasks with a due date get an email before the due date (on the day, or 1, 2, 3 or 7 days before), on the day, and once when overdue. Owners and managers get reminders for milestones and the project's **target completion date** (Settings). Each reminder is sent once per due date; example.com addresses are skipped.
+- **Checklist** inside every task (separate from subtasks), shown as ☑ 2/5 on cards.
+- **Links** and **file attachments** (server mode, up to 10 MB each, 200 MB per project; drag and drop works) on every task.
+- **Resources** tool (Settings → Tools): one page with project resources (documents, drives, designs, by category) and every link and file attached to tasks.
+- **Task risk**: rate a task's likelihood × impact in the editor, or link a risk to it. The task is also flagged automatically when it is overdue, waiting on late work, due within 2 days and not started, or unassigned and due within a week. Cards show ⚠ At risk / High risk; Risks has a **Risky tasks** list and a heat map of risks or tasks.
+- **Comments** on every task and a **Project discussion** on the Overview. The assignee gets an email when someone else comments. New access role **Commenter**: sees and downloads everything and can comment, but changes nothing.
+- **Team settings** (owner and managers): a list of team roles with colours (pick from it or type a new one), capacity in hours per week per person, and **"Only the owner and managers can change the team"** (on by default; the server enforces it).
+- Links in emails open the task directly (`project.html?id=…&item=…`).
+
 ## Calendar (Google Calendar-style)
 
 Every project has a **Calendar** (Month and Week views, Today / ‹ ›):

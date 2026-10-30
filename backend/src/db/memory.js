@@ -21,6 +21,7 @@ function matches(rec, filter = {}) {
                 throw new Error(`memory driver: unsupported operator ${op}`);
             });
         }
+        if (Array.isArray(v) && !Array.isArray(cond)) return v.includes(cond);   // like MongoDB: matches an element
         return v === cond;
     });
 }

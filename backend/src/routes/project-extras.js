@@ -19,11 +19,29 @@ export function projectExtraRoutes(repo, mailer) {
     const commentLimit = rateLimit({ windowMs: 60e3, max: 30, key: req => `c|${req.user.id}` });
 
     // ─── Comments ───
+    const realEmail = e => !!e && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e) && !/@example\.com$/i.test(e);
+    // Everyone who can be @mentioned: team members with an email + people with access
+    async function mentionable(project) {
+        const map = new Map();
+        (project.doc.members || []).forEach(m => { const e = (m.email || '').toLowerCase(); if (realEmail(e)) map.set(e, m.name); });
+        const access = await repo.projectMembers.forProject(project.id);
+        const users = await Promise.all(access.filter(a => a.userId).map(a => repo.users.byId(a.userId)));
+        access.forEach(a => { if (!map.has(a.email)) map.set(a.email, users.find(u => u && u.id === a.userId)?.name || a.email.split('@')[0]); });
+        return map;
+    }
+    const assigneeEmails = (doc, item) => {
+        const ids = Object.entries(item.raci || {}).filter(([, v]) => v === 'R').map(([k]) => k);
+        if (item.assigneeId && !ids.includes(item.assigneeId)) ids.push(item.assigneeId);
+        return ids.map(id => ((doc.members || []).find(m => m.id === id)?.email || '').toLowerCase()).filter(realEmail);
+    };
+
     async function shape(list, meId, canModerate) {
-        const users = await Promise.all([...new Set(list.map(c => c.userId))].map(id => repo.users.byId(id)));
+        const ids = [...new Set(list.flatMap(c => [c.userId, c.resolvedBy]).filter(Boolean))];
+        const users = await Promise.all(ids.map(id => repo.users.byId(id)));
         const byId = Object.fromEntries(users.filter(Boolean).map(u => [u.id, u]));
         return list.map(c => ({
             id: c.id, itemId: c.itemId, text: c.text, createdAt: c.createdAt, editedAt: c.editedAt || null,
+            mentions: c.mentions || [], resolved: !!c.resolved, resolvedAt: c.resolvedAt || null, resolvedBy: c.resolvedBy ? (byId[c.resolvedBy]?.name || 'Someone') : null,
             author: { name: byId[c.userId]?.name || 'Former member', email: byId[c.userId]?.email || '', avatarUrl: avatarUrl(byId[c.userId]) },
             mine: c.userId === meId, canDelete: c.userId === meId || canModerate
         }));
@@ -31,7 +49,10 @@ export function projectExtraRoutes(repo, mailer) {
 
     r.get('/comments', async (req, res) => {
         const access = await requireProject(repo, req.user, req.params.id, 'read');
-        if (req.query.counts) return res.json({ counts: await repo.comments.countsFor(req.params.id) });
+        if (req.query.counts) return res.json(await repo.comments.countsFor(req.params.id, req.user.email));
+        // Unresolved comments that mention me (the 🔔 list)
+        if (req.query.mentions) return res.json({ comments: await shape(await repo.comments.mentioning(req.params.id, req.user.email), req.user.id, can(access, 'manageAccess')) });
+        if (req.query.people) return res.json({ people: [...(await mentionable(access.project)).entries()].map(([email, name]) => ({ email, name })) });
         const list = await repo.comments.forItem(req.params.id, req.query.itemId || null);
         res.json({ comments: await shape(list, req.user.id, can(access, 'manageAccess')), canComment: can(access, 'comment') });
     });
@@ -41,22 +62,22 @@ export function projectExtraRoutes(repo, mailer) {
         const text = String(req.body.text || '').trim().slice(0, 4000);
         if (!text) throw bad('Write something first.');
         const itemId = req.body.itemId ? String(req.body.itemId).slice(0, 64) : null;
-        const item = itemId ? (access.project.doc.items || []).find(i => i.id === itemId) : null;
+        const doc = access.project.doc;
+        const item = itemId ? (doc.items || []).find(i => i.id === itemId) : null;
         if (itemId && !item) throw bad('That task no longer exists.');
-        const c = { id: newId('cm'), projectId: req.params.id, itemId, userId: req.user.id, text, createdAt: now() };
+        // Only people on this project can be mentioned
+        const people = await mentionable(access.project);
+        const mentions = [...new Set((Array.isArray(req.body.mentions) ? req.body.mentions : []).map(e => String(e).toLowerCase()))].filter(e => people.has(e)).slice(0, 20);
+        const c = { id: newId('cm'), projectId: req.params.id, itemId, userId: req.user.id, text, mentions, resolved: false, createdAt: now() };
         await repo.comments.add(c);
-        // Tell the person the task is assigned to (unless they wrote it)
-        if (item && item.assigneeId) {
-            const m = (access.project.doc.members || []).find(x => x.id === item.assigneeId);
-            const email = (m?.email || '').toLowerCase();
-            if (email && email !== req.user.email && !/@example\.com$/.test(email)) {
-                const key = `${access.project.doc.key || 'TASK'}-${item.number || ''}`;
-                mailer.send('comment', email, {
-                    who: req.user.name, task: `${key} ${item.title}`, project: access.project.name, text: text.slice(0, 600),
-                    link: `${config.appUrl}/Project_Mangment_Tool/project.html?id=${encodeURIComponent(req.params.id)}&item=${encodeURIComponent(item.id)}`
-                }, req.user.id).catch(() => {});
-            }
-        }
+
+        const key = item ? `${doc.key || 'TASK'}-${item.number || ''}` : '';
+        const link = `${config.appUrl}/Project_Mangment_Tool/project.html?id=${encodeURIComponent(req.params.id)}${item ? `&item=${encodeURIComponent(item.id)}` : ''}`;
+        const vars = { who: req.user.name, task: item ? `${key} ${item.title}` : '', project: access.project.name, text: text.slice(0, 600), link };
+        const notified = new Set([req.user.email]);
+        for (const e of mentions) if (!notified.has(e)) { notified.add(e); mailer.send('mention', e, vars, req.user.id).catch(() => {}); }
+        // Assignees (everyone Responsible) hear about comments on their task
+        if (item) for (const e of assigneeEmails(doc, item)) if (!notified.has(e)) { notified.add(e); mailer.send('comment', e, vars, req.user.id).catch(() => {}); }
         res.status(201).json({ comment: (await shape([c], req.user.id, can(access, 'manageAccess')))[0] });
     });
 
@@ -64,6 +85,12 @@ export function projectExtraRoutes(repo, mailer) {
         await requireProject(repo, req.user, req.params.id, 'comment');
         const c = await repo.comments.byId(req.params.cid);
         if (!c || c.projectId !== req.params.id) throw new HttpError(404, 'not_found', 'Comment not found.');
+        // Resolve / reopen: anyone who can comment
+        if (typeof req.body.resolved === 'boolean') {
+            const patch = req.body.resolved ? { resolved: true, resolvedBy: req.user.id, resolvedAt: now() } : { resolved: false, resolvedBy: null, resolvedAt: null };
+            await repo.comments.update(c.id, patch);
+            return res.json({ ok: true, resolved: req.body.resolved, resolvedBy: req.body.resolved ? req.user.name : null, resolvedAt: patch.resolvedAt });
+        }
         if (c.userId !== req.user.id) throw new HttpError(403, 'forbidden', 'You can only edit your own comments.');
         const text = String(req.body.text || '').trim().slice(0, 4000);
         if (!text) throw bad('Write something first.');

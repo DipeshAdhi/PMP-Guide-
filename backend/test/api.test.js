@@ -320,13 +320,45 @@ test('team lock, commenter role, comments, attachments', async () => {
     assert.equal((await fetch(`${base}/api/projects/${projectId}/files/${file.id}`, { method: 'DELETE', headers: { Cookie: caraCookie, Origin: base } })).status, 200);
 });
 
+test('@mentions: only project people, emailed, listed for them, and resolvable', async () => {
+    const people = (await ana('GET', `/api/projects/${projectId}/comments?people=1`)).body.people.map(p => p.email);
+    assert.ok(people.includes('cara@test.dev') && people.includes('ben@acme.dev'));
+    const before = mailer.outbox.length;
+    const c = await ana('POST', `/api/projects/${projectId}/comments`, { itemId: 't1', text: '@Cara can you check this? @Outsider too', mentions: ['cara@test.dev', 'outsider@evil.example'] });
+    assert.deepEqual(c.body.comment.mentions, ['cara@test.dev']);           // outsiders are dropped
+    const sent = mailer.outbox.slice(before);
+    assert.ok(sent.some(m => m.to === 'cara@test.dev' && m.kind === 'mention' && /Ana mentioned you on ANA-7/.test(m.subject)));
+    assert.ok(!sent.some(m => m.to === 'outsider@evil.example'));
+    assert.equal(sent.filter(m => m.to === 'cara@test.dev').length, 1);    // mentioned assignee gets one email, not two
+    // Cara's 🔔: one unresolved mention
+    const counts = (await cara('GET', `/api/projects/${projectId}/comments?counts=1`)).body;
+    assert.equal(counts.mine.t1, 1);
+    assert.equal((await cara('GET', `/api/projects/${projectId}/comments?mentions=1`)).body.comments.length, 1);
+    // Resolve → gone from the list, shows who resolved it
+    const r = await cara('PATCH', `/api/projects/${projectId}/comments/${c.body.comment.id}`, { resolved: true });
+    assert.deepEqual([r.body.resolved, r.body.resolvedBy], [true, 'Cara']);
+    assert.equal((await cara('GET', `/api/projects/${projectId}/comments?mentions=1`)).body.comments.length, 0);
+    const listed = (await ana('GET', `/api/projects/${projectId}/comments?itemId=t1`)).body.comments.find(x => x.id === c.body.comment.id);
+    assert.deepEqual([listed.resolved, listed.resolvedBy], [true, 'Cara']);
+    // Viewers can't resolve
+    const gv = (await ana('GET', `/api/projects/${projectId}/access`)).body.people.find(p => p.email === 'ben@acme.dev');
+    await ana('PATCH', `/api/projects/${projectId}/access/${gv.id}`, { role: 'viewer' });
+    assert.equal((await ben('PATCH', `/api/projects/${projectId}/comments/${c.body.comment.id}`, { resolved: false })).status, 403);
+});
+
 test('due-date reminders: once per date, to the assignee and to managers', async () => {
+    // Two people Responsible for the task: both get reminders
+    const g = (await ana('GET', `/api/projects/${projectId}`)).body;
+    g.doc.members.push({ id: 'ma', name: 'Ana', email: 'ana@test.dev' });
+    g.doc.items.find(i => i.id === 't1').raci = { mc: 'R', ma: 'R' };
+    await ana('PUT', `/api/projects/${projectId}`, { doc: g.doc, version: g.version });
     const r = app.locals.reminders;
     const before = mailer.outbox.length;
     const sent = await r.runOnce(isoIn(0));
     assert.ok(sent >= 3);
     const mails = mailer.outbox.slice(before);
     assert.ok(mails.some(m => m.to === 'cara@test.dev' && /Due tomorrow: ANA-7 Write the spec/.test(m.subject)));
+    assert.ok(mails.some(m => m.to === 'ana@test.dev' && /Due tomorrow: ANA-7 Write the spec/.test(m.subject)));
     assert.ok(mails.some(m => m.to === 'ana@test.dev' && /Due in 2 days: Beta/.test(m.subject)));
     assert.ok(mails.some(m => m.to === 'ana@test.dev' && /Due in 5 days: Renamed/.test(m.subject)));
     assert.equal(await r.runOnce(isoIn(0)), 0);   // nothing twice

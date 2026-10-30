@@ -30,7 +30,7 @@
     A.newItem = (fields = {}) => ({
         id: PMT.uid('i_'), kind: 'item', type: 'task', title: '', description: '', status: 'backlog',
         rank: A.nextRank(), order: 0, deps: [], parentId: null, assigneeId: null, estimate: null, duration: null,
-        moscow: A.F.moscow ? 'S' : null, iterationId: null, number: A.P.nextNumber++, createdAt: new Date().toISOString(), ...fields
+        moscow: A.F.moscow ? 'S' : null, priority: 'medium', iterationId: null, number: A.P.nextNumber++, createdAt: new Date().toISOString(), ...fields
     });
     // Older projects: add keys/numbers and dates where missing
     A.migrate = () => {
@@ -113,6 +113,7 @@
         catch (e) {
             setSaved(true);
             if (e.code === 'conflict') showBanner('conflict', `⚠️ ${PMT.ui.esc(e.userMessage)} Your latest change was not saved.`, 'Reload');
+            else if (e.code === 'team_locked') showBanner('conflict', `🔒 ${PMT.ui.esc(e.userMessage)} Reload to undo your change.`, 'Reload');
             else toast(e.userMessage || 'Could not save: browser storage is full or blocked.', 'bad');
         }
         finally { A.saving--; }
@@ -156,7 +157,7 @@
     };
 
     // ─── Shell ───
-    const ICONS = { overview: '🏠', work: '📋', board: '🗂️', calendar: '📅', iterations: '🔁', timeline: '🗓️', schedule: '📊', milestones: '🏁', team: '👥', changes: '📝', risks: '⚠️', settings: '⚙️' };
+    const ICONS = { srs: '📐', resources: '📌', overview: '🏠', work: '📋', board: '🗂️', calendar: '📅', iterations: '🔁', timeline: '🗓️', schedule: '📊', milestones: '🏁', team: '👥', changes: '📝', risks: '⚠️', settings: '⚙️' };
     A.viewLabel = key => key === 'work' ? A.F.workLabel : key === 'iterations' ? `${A.F.iterName}s` : PMT.VIEW_LABELS[key];
 
     function renderShell() {
@@ -276,6 +277,13 @@
                         ${blocks.length ? `<div class="ed-sub" style="margin-top: 0.8rem;">Blocks <span class="muted">(these wait for this item)</span></div><div class="dchips">${blocks.map(o => depChip(o, false)).join('')}</div>` : ''}
                     </section>` : ''}
 
+                    <section class="ed-sec" aria-labelledby="raciH">
+                        <div class="ed-sec-head"><h3 id="raciH">👥 People (RACI)</h3><span class="muted small">Click to cycle: R → A → C → I → none</span></div>
+                        <div class="raci-pick" id="raciPick">${P.members.map(m => { const r = (v.raci || {})[m.id] || (v.assigneeId === m.id ? 'R' : ''); return `<button type="button" class="raci-p ${r ? 'r-' + r : ''}" data-raci-m="${m.id}" aria-label="${esc(m.name)}: ${({ R: 'Responsible', A: 'Accountable', C: 'Consulted', I: 'Informed' })[r] || 'not involved'}">${PMT.ui.avatar(m, 22)}<span>${esc(m.name)}</span><b>${r || '–'}</b><input type="hidden" name="raci_${m.id}" value="${r}"></button>`; }).join('') || '<span class="muted small">Add people on the Team page first.</span>'}</div>
+                        <p class="small" id="raciWarn" role="status" style="color: var(--warn); margin-top: 0.3rem;"></p>
+                        <p class="muted small" style="margin-top: 0.2rem;"><b>R</b> does the work (everyone marked R is an assignee and gets reminders) · <b>A</b> owns the result (one person) · <b>C</b> consulted · <b>I</b> kept informed</p>
+                    </section>
+                    ${A.editorExtras(it, isSub)}
                     ${F.milestones && P.milestones.length ? `<section class="ed-sec" aria-labelledby="msH">
                         <div class="ed-sec-head"><h3 id="msH">Milestones</h3><span class="muted small">Click to link or unlink</span></div>
                         <div class="tchips">${P.milestones.map(m => `<label class="tchip"><input type="checkbox" name="ms" value="${m.id}" ${linkedMs.includes(m.id) ? 'checked' : ''}><span>◆ ${esc(m.name)}${m.targetDate ? ` <small>${D.fmt(m.targetDate)}</small>` : ''}</span></label>`).join('')}</div>
@@ -294,7 +302,10 @@
                         ${row('Start date', 'fStart', `<input class="input" type="date" id="fStart" name="startDate" value="${v.startDate || ''}">`)}
                         ${row('Due date', 'fDue', `<input class="input" type="date" id="fDue" name="dueDate" value="${v.dueDate || ''}">`)}
                         ${F.points ? row('Estimate', 'fEst', `<input class="input" type="number" min="0" max="100" step="1" id="fEst" name="estimate" value="${v.estimate ?? ''}" placeholder="Points">`) : ''}
-                        ${F.moscow ? row('Priority', 'fMos', `<select class="select" id="fMos" name="moscow">${Object.entries(MOSCOW).map(([k, l]) => `<option value="${k}" ${v.moscow === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`) : ''}
+                        ${row('Priority', 'fPrio', `<select class="select prio-select" id="fPrio" name="priority">${Object.entries(PMT.PRIORITY).map(([k, p]) => `<option value="${k}" ${(v.priority || 'medium') === k ? 'selected' : ''}>${p.icon}  ${p.label}</option>`).join('')}</select>`)}
+                        ${row('Risk', 'fRiskP', `<span class="risk-pick"><select class="select" id="fRiskP" name="riskP" aria-label="Risk likelihood (1–5)" title="Likelihood"><option value="">Likelihood</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${v.risk?.p === n ? 'selected' : ''}>L${n}</option>`).join('')}</select><select class="select" id="fRiskI" name="riskI" aria-label="Risk impact (1–5)" title="Impact"><option value="">Impact</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${v.risk?.i === n ? 'selected' : ''}>I${n}</option>`).join('')}</select></span>`)}
+                        ${it ? (() => { const r = A.taskRisk(it); return r.reasons.length ? `<div class="ed-risknote ${r.level || ''}">⚠ ${r.reasons.map(esc).join('<br>')}</div>` : ''; })() : ''}
+                        ${F.moscow ? row('MoSCoW', 'fMos', `<select class="select" id="fMos" name="moscow">${Object.entries(MOSCOW).map(([k, l]) => `<option value="${k}" ${v.moscow === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`) : ''}
                         ${F.iterations && !isSub ? row(F.iterName, 'fIter', `<select class="select" id="fIter" name="iterationId"><option value="">Not planned</option>${iterOptions.map(i => `<option value="${i.id}" ${v.iterationId === i.id ? 'selected' : ''}>${esc(i.name)}${i.status === 'active' ? ' (active)' : ''}</option>`).join('')}</select>`) : ''}
                     </div>
                     ${it ? `<p class="ed-meta">Created ${it.createdAt ? new Date(it.createdAt).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '—'}${it.doneAt ? ` · Done ${new Date(it.doneAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}` : ''}</p>` : ''}
@@ -302,7 +313,8 @@
             </div>`;
             wireEditor(it);
         }
-        document.getElementById('dlgDelete').hidden = !it;
+        document.getElementById('dlgDelete').hidden = !it || A.readOnly;
+        dlg().classList.toggle('ro', !!A.readOnly);
         dlg().dataset.id = id || '';
         dlg().dataset.kind = isGroup ? 'group' : 'item';
         if (!dlg().open) dlg().showModal();
@@ -310,6 +322,35 @@
     };
 
     function wireEditor(it) {
+        A.wireExtras(it);
+        // RACI chips: cycle the letter; the main-assignee select follows the first R
+        const pick = document.getElementById('raciPick');
+        const assigneeSel = document.getElementById('fAssignee');
+        const NAMES = { R: 'Responsible', A: 'Accountable', C: 'Consulted', I: 'Informed' };
+        if (pick) pick.addEventListener('click', e => {
+            const b = e.target.closest('[data-raci-m]');
+            if (!b || A.readOnly) return;
+            const order = ['', 'R', 'A', 'C', 'I'];
+            const input = b.querySelector('input');
+            const next = order[(order.indexOf(input.value) + 1) % order.length];
+            input.value = next;
+            b.className = `raci-p ${next ? 'r-' + next : ''}`;
+            b.querySelector('b').textContent = next || '–';
+            b.setAttribute('aria-label', `${A.member(b.dataset.raciM).name}: ${NAMES[next] || 'not involved'}`);
+            const rs = [...pick.querySelectorAll('input')].filter(x => x.value === 'R').map(x => x.name.slice(5));
+            if (assigneeSel && !rs.includes(assigneeSel.value)) assigneeSel.value = rs[0] || '';
+            // RACI rule of thumb: exactly one Accountable
+            const aN = [...pick.querySelectorAll('input')].filter(x => x.value === 'A').length;
+            document.getElementById('raciWarn').textContent = aN > 1 ? `⚠ ${aN} people are Accountable; keep exactly one.` : '';
+        });
+        if (assigneeSel && pick) assigneeSel.addEventListener('change', () => {
+            // Choosing a main assignee marks them Responsible
+            const chip = pick.querySelector(`[data-raci-m="${assigneeSel.value}"]`);
+            if (!chip) return;
+            chip.querySelector('input').value = 'R';
+            chip.className = 'raci-p r-R';
+            chip.querySelector('b').textContent = 'R';
+        });
         const title = document.getElementById('fTitle');
         const grow = () => { title.style.height = 'auto'; title.style.height = `${title.scrollHeight}px`; };
         title.addEventListener('input', grow);
@@ -424,9 +465,18 @@
             title, description: String(fd.get('description') || ''), type: fd.get('type') || 'task',
             assigneeId: fd.get('assigneeId') || null, parentId
         });
+        // RACI: several people can be Responsible; the main assignee is always one of them
+        const raci = {};
+        for (const [k, val] of fd.entries()) if (k.startsWith('raci_') && val && A.member(k.slice(5))) raci[k.slice(5)] = val;
+        if (it.assigneeId) raci[it.assigneeId] = 'R';
+        if (!it.assigneeId) it.assigneeId = Object.keys(raci).find(k => raci[k] === 'R') || null;
+        it.raci = raci;
         if (F.points) it.estimate = fd.get('estimate') === '' ? null : Number(fd.get('estimate'));
         if (F.schedule) it.deps = fd.getAll('dep').filter(d => !PMT.schedule.wouldCycle(P.items, it.id, d));
         if (F.moscow) it.moscow = fd.get('moscow');
+        it.priority = PMT.PRIORITY[fd.get('priority')] ? fd.get('priority') : 'medium';
+        const rp = Number(fd.get('riskP')), ri = Number(fd.get('riskI'));
+        it.risk = rp && ri ? { p: rp, i: ri } : null;
         if (F.iterations) {
             // Subtasks travel with their parent's sprint
             const parent = A.item(parentId);
@@ -517,6 +567,13 @@
         });
         route();
         setSaved(false);
+        A.comments.counts().then(() => { if (['board', 'work'].includes(A.view)) render(); });
+        const linkItem = new URLSearchParams(location.search).get('item');
+        if (linkItem && A.item(linkItem)) A.openItem(linkItem);
+        // Your tasks due soon (server mode: matched by your email on the team)
+        const me = A.myMemberId();
+        const mine = me ? A.dueSoon(me, 2) : [];
+        if (mine.length) toast(`You have ${mine.length} task${mine.length > 1 ? 's' : ''} due soon or overdue. See the Overview.`, 'warn');
     }
     A.boot = boot;
 
@@ -532,11 +589,13 @@
     // ─── Server mode: role, view-only, and other people's saves ───
     function startCloud() {
         A.meta = PMT.store.meta(A.P.id);
-        A.readOnly = A.meta.role === 'viewer';
+        A.readOnly = ['viewer', 'commenter'].includes(A.meta.role);
         A.snapshot = JSON.stringify(A.P);
         if (A.readOnly) {
             document.getElementById('addItemTop').hidden = true;
-            showBanner('view-only', '👁 <strong>View only.</strong> You can look around and download, but not change this project. Ask the project manager for edit access.');
+            showBanner('view-only', A.meta.role === 'commenter'
+                ? '💬 <strong>Commenter.</strong> You can look around, download, and comment on tasks and the project, but not change them.'
+                : '👁 <strong>View only.</strong> You can look around and download, but not change this project. Ask the project manager for edit access.');
         }
         // Check every 20 s whether a teammate saved; skip while typing in the editor or saving
         setInterval(async () => {

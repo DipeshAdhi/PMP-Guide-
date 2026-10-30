@@ -282,25 +282,37 @@
                     }).join('')}</tr>`).join('')}</tbody></table></div>
                     ${warnings.length ? `<div class="note warn" style="margin-top: 0.6rem;"><ul style="margin-left: 1rem;">${warnings.map(w => `<li>${w}</li>`).join('')}</ul></div>` : '<div class="note" style="margin-top: 0.6rem;">✓ Every deliverable has one Accountable owner and someone Responsible.</div>'}</div>`;
             }
+            const T = teamSettings();
+            const edit = canEditTeam();
+            const manage = canManageTeam();
+            const roleColor = name => (T.roles.find(r => r.name === name) || {}).color;
+            const loadOf = mine => A.F.points ? `${mine.reduce((n, i) => n + (Number(i.estimate) || 0), 0)} pt` : A.F.schedule ? `${mine.reduce((n, i) => n + (Number(i.duration) || 0), 0)}d` : '';
             return {
                 sub: `${P.members.length} people · assign work from any item`,
-                html: `<form class="card team-add" data-form="memberAdd" style="margin-bottom: 1rem;">
+                html: `<datalist id="teamRoles">${T.roles.map(r => `<option value="${esc(r.name)}">`).join('')}</datalist>
+                    ${edit ? `<form class="card team-add" data-form="memberAdd" style="margin-bottom: 1rem;">
                         <div class="field"><label for="mName">Name</label><input class="input" id="mName" name="name" required maxlength="40" placeholder="Full name"></div>
-                        <div class="field"><label for="mRole">Role</label><input class="input" id="mRole" name="role" maxlength="40" placeholder="e.g. Developer"></div>
+                        <div class="field"><label for="mRole">Role</label><input class="input" id="mRole" name="role" maxlength="40" list="teamRoles" placeholder="${esc(T.roles[0]?.name || 'e.g. Developer')}"></div>
                         <div class="field"><label for="mEmail">Email</label><input class="input" type="email" id="mEmail" name="email" maxlength="120" placeholder="name@company.com"></div>
                         <button class="btn btn-primary" type="submit">＋ Add person</button>
-                    </form>
-                    <div class="table-wrap"><table class="tbl team-tbl"><thead><tr><th>Person</th><th>Role</th><th>Email</th><th>Work</th><th>Access</th><th></th></tr></thead><tbody>
+                    </form>` : `<div class="note" style="margin-bottom: 1rem;">🔒 The project owner and managers manage this team.</div>`}
+                    <div class="table-wrap"><table class="tbl team-tbl"><thead><tr><th>Person</th><th>Role</th><th>Email</th><th>Capacity</th><th>Work</th><th>Access</th><th></th></tr></thead><tbody>
                     ${P.members.map(m => {
-                        const mine = A.work().filter(i => i.assigneeId === m.id);
+                        const mine = A.work().filter(i => A.isAssigned(i, m.id));
                         const access = PMT.cloud ? accessCell(m) : m.invite === 'pending' ? '<span class="pill doing">Invite pending</span>' : `<button class="btn btn-ghost btn-sm" data-act="memberInvite" data-id="${m.id}">✉ Invite</button>`;
-                        return `<tr><td><span style="display: flex; gap: 0.5rem; align-items: center;">${avatar(m)}<input class="input" value="${esc(m.name)}" data-change="memberName" data-id="${m.id}" aria-label="Name"></span></td>
-                            <td><input class="input" value="${esc(m.role)}" data-change="memberRole" data-id="${m.id}" aria-label="Role for ${esc(m.name)}"></td>
+                        const openMine = mine.filter(i => i.status !== 'done');
+                        const rc = roleColor(m.role);
+                        return edit ? `<tr><td><span style="display: flex; gap: 0.5rem; align-items: center;">${avatar(m)}<input class="input" value="${esc(m.name)}" data-change="memberName" data-id="${m.id}" aria-label="Name"></span></td>
+                            <td><span class="role-in" style="${rc ? `--rc:${rc}` : ''}"><input class="input" value="${esc(m.role)}" list="teamRoles" data-change="memberRole" data-id="${m.id}" aria-label="Role for ${esc(m.name)}"></span></td>
                             <td><input class="input" type="email" value="${esc(m.email || '')}" placeholder="Add email" data-change="memberEmail" data-id="${m.id}" aria-label="Email for ${esc(m.name)}"></td>
-                            <td class="small" style="white-space: nowrap;">${mine.filter(i => i.status !== 'done').length} open · ${mine.filter(i => i.status === 'done').length} done</td>
+                            <td><input class="input" type="number" min="0" max="80" style="width: 5.5rem;" value="${m.capacity ?? ''}" placeholder="h/week" data-change="memberCap" data-id="${m.id}" aria-label="Capacity for ${esc(m.name)} in hours per week"></td>
+                            <td class="small" style="white-space: nowrap;">${openMine.length} open · ${mine.length - openMine.length} done${loadOf(openMine) ? `<div class="muted">${loadOf(openMine)} planned</div>` : ''}</td>
                             <td>${access}</td>
-                            <td><button class="icon-btn" data-act="memberRemove" data-id="${m.id}" aria-label="Remove ${esc(m.name)}">✕</button></td></tr>`;
+                            <td><button class="icon-btn" data-act="memberRemove" data-id="${m.id}" aria-label="Remove ${esc(m.name)}">✕</button></td></tr>`
+                        : `<tr><td><span style="display: flex; gap: 0.5rem; align-items: center;">${avatar(m)}${esc(m.name)}</span></td><td><span class="role-tag" style="${rc ? `--rc:${rc}` : ''}">${esc(m.role)}</span></td><td class="small">${esc(m.email || '')}</td><td class="small">${m.capacity ? `${m.capacity} h/week` : '—'}</td>
+                            <td class="small" style="white-space: nowrap;">${openMine.length} open · ${mine.length - openMine.length} done</td><td>${access}</td><td></td></tr>`;
                     }).join('')}</tbody></table></div>
+                    ${manage ? teamSettingsCard(T) : ''}
                     ${PMT.cloud ? accessCard() : '<p class="muted small" style="margin-top: 0.5rem;">Emails are stored with the project. Invitations and sign-in work when the Project Tool runs on the PM Ready server.</p>'}
                     ${raciHtml}`
             };
@@ -315,7 +327,7 @@
     // ─── Who can open the project (server mode) ───
     const ROLES = () => PMT.ROLE_LABELS;
     const canManage = () => A.meta && ['owner', 'manager'].includes(A.meta.role);
-    const grantable = () => ['manager', 'member', 'viewer'];
+    const grantable = () => ['manager', 'member', 'commenter', 'viewer'];
     async function loadAccess() {
         try {
             const r = await PMT.store.access.list(A.P.id);
@@ -402,6 +414,57 @@
         try { await PMT.store.access.remove(A.P.id, el.dataset.aid); location.href = 'index.html'; }
         catch (e) { toast(e.userMessage || 'Could not leave.', 'bad'); }
     });
+    // ─── Team settings: role list, capacity, who may change the team ───
+    // Read-only by default (drawing the page must not change the project); write=true saves defaults first
+    function teamSettings(write = false) {
+        const s = A.P.settings;
+        const derived = () => [...new Set(A.P.members.map(m => m.role).filter(Boolean))].map((name, k) => ({ name, color: ROLE_COLORS[k % ROLE_COLORS.length] }));
+        if (!write) return { ...(s.team || {}), roles: Array.isArray(s.team?.roles) ? s.team.roles : derived() };
+        s.team = s.team || {};
+        if (!Array.isArray(s.team.roles)) s.team.roles = derived();
+        return s.team;
+    }
+    const ROLE_COLORS = ['#168C86', '#E8604F', '#7A5CD6', '#C98A06', '#2F6FD0', '#1F9D6B', '#B8457A', '#4B5563'];
+    // Owner and managers always; others only in browser-only mode or when the team is unlocked
+    const canManageTeam = () => !PMT.cloud || ['owner', 'manager'].includes(A.meta?.role);
+    const canEditTeam = () => !A.readOnly && (canManageTeam() || A.P.settings.team?.locked === false);
+    function teamSettingsCard(T) {
+        return `<div class="card" style="margin-top: 1rem;"><h3>⚙️ Team settings</h3>
+            <p class="muted small" style="margin-bottom: 0.7rem;">Roles people can be given in this project (pick from the list or type a new one), and who may change the team.</p>
+            <div class="role-chips">${T.roles.map((r, k) => `<span class="role-chip" style="--rc:${r.color}">
+                <input type="color" value="${r.color}" data-change="roleColor" data-k="${k}" aria-label="Colour for ${esc(r.name)}">
+                <input class="input" value="${esc(r.name)}" maxlength="40" data-change="roleName" data-k="${k}" aria-label="Role name">
+                <span class="muted small">${A.P.members.filter(m => m.role === r.name).length}</span>
+                <button class="icon-btn" data-act="roleDel" data-k="${k}" aria-label="Remove role ${esc(r.name)}">✕</button></span>`).join('')}</div>
+            <form class="inline-form" data-form="roleAdd" style="margin-top: 0.6rem;"><div class="field"><label for="roleNew" class="sr-only">New role</label><input class="input" id="roleNew" name="name" maxlength="40" placeholder="New role, e.g. QA tester" required></div><button class="btn btn-ghost btn-sm" type="submit">＋ Add role</button></form>
+            ${PMT.cloud ? `<label class="check-row" style="margin-top: 0.9rem;"><input type="checkbox" data-change="teamLock" ${T.locked !== false ? 'checked' : ''}> <span><strong>Only the owner and managers can change the team</strong><small class="muted"> Members can still assign work to anyone on it.</small></span></label>` : ''}
+        </div>`;
+    }
+    A.action('roleAdd', (form, v) => {
+        const T = teamSettings(true), name = v.name.trim();
+        if (!name || T.roles.some(r => r.name.toLowerCase() === name.toLowerCase())) return toast('That role is already on the list.', 'warn');
+        T.roles.push({ name, color: ROLE_COLORS[T.roles.length % ROLE_COLORS.length] });
+        A.commit(`Added team role "${name}"`);
+        document.getElementById('roleNew')?.focus();
+    });
+    A.action('roleName', el => {
+        const T = teamSettings(true), r = T.roles[Number(el.dataset.k)], name = el.value.trim();
+        if (!name) { el.value = r.name; return; }
+        // Renaming a role renames it for everyone who has it
+        const old = r.name;
+        A.P.members.forEach(m => { if (m.role === old) m.role = name; });
+        r.name = name;
+        A.commit(`Renamed role "${old}" to "${name}"`);
+    });
+    A.action('roleColor', el => { teamSettings(true).roles[Number(el.dataset.k)].color = el.value; A.commit(); });
+    A.action('roleDel', el => {
+        const T = teamSettings(true), r = T.roles[Number(el.dataset.k)];
+        if (!confirm(`Remove the role "${r.name}" from the list? People keep it until you change their role.`)) return;
+        T.roles.splice(Number(el.dataset.k), 1);
+        A.commit(`Removed team role "${r.name}"`);
+    });
+    A.action('teamLock', el => { teamSettings(true).locked = el.checked; A.commit(el.checked ? 'Team locked to owner and managers' : 'Team opened to members'); });
+    A.action('memberCap', el => { const m = A.member(el.dataset.id); m.capacity = el.value === '' ? null : Math.max(0, Math.min(80, Number(el.value))); A.commit(); });
     A.action('memberAdd', (form, v) => {
         const name = v.name.trim();
         if (!name) return;
@@ -429,9 +492,9 @@
     });
     A.action('memberRemove', el => {
         const m = A.member(el.dataset.id);
-        const open = A.work().filter(i => i.assigneeId === m.id && i.status !== 'done').length;
+        const open = A.work().filter(i => A.isAssigned(i, m.id) && i.status !== 'done').length;
         if (!confirm(`Remove ${m.name} from the team?${open ? ` Their ${open} open item(s) become unassigned.` : ''}`)) return;
-        A.work().forEach(i => { if (i.assigneeId === m.id) i.assigneeId = null; });
+        A.work().forEach(i => { if (i.assigneeId === m.id) i.assigneeId = null; if (i.raci) delete i.raci[m.id]; });
         A.groups().forEach(g => { if (g.raci) delete g.raci[m.id]; });
         A.P.risks.forEach(r => { if (r.ownerId === m.id) r.ownerId = null; });
         A.P.members = A.P.members.filter(x => x !== m);
@@ -505,29 +568,43 @@
             const P = A.P;
             const open = P.risks.filter(r => r.status === 'open');
             const list = P.risks.slice().sort((a, b) => (a.status === 'open' ? 0 : 1) - (b.status === 'open' ? 0 : 1) || b.probability * b.impact - a.probability * a.impact);
+            // Heat map of open risks, or of tasks rated on likelihood × impact
+            const mode = A.state.heatMode || 'risks';
+            const ratedTasks = A.work().filter(i => i.status !== 'done' && i.risk && i.risk.p && i.risk.i);
+            const cellItems = (pr, im) => mode === 'tasks' ? ratedTasks.filter(i => i.risk.p === pr && i.risk.i === im) : open.filter(r => r.probability === pr && r.impact === im);
             const heat = [5, 4, 3, 2, 1].map(pr => `<div class="ax">${pr}</div>` + [1, 2, 3, 4, 5].map(im => {
-                const n = open.filter(r => r.probability === pr && r.impact === im).length;
+                const hits = cellItems(pr, im);
                 const s = pr * im;
-                return `<div style="background:${s >= 15 ? '#F8C9C9' : s >= 8 ? '#FBE3B4' : '#CFEFDF'}" title="Probability ${pr}, impact ${im}">${n || ''}</div>`;
+                const names = hits.map(x => mode === 'tasks' ? `${A.keyOf(x)} ${x.title}` : x.title).join(', ');
+                return `<div style="background:${s >= 15 ? '#F8C9C9' : s >= 8 ? '#FBE3B4' : '#CFEFDF'}" title="${mode === 'tasks' ? 'Likelihood' : 'Probability'} ${pr}, impact ${im}${names ? ': ' + esc(names) : ''}">${hits.length || ''}</div>`;
             }).join('')).join('') + `<div class="ax"></div>${[1, 2, 3, 4, 5].map(i => `<div class="ax">${i}</div>`).join('')}`;
+            // Risky tasks: manual rating, linked risks, and automatic warning signs
+            const risky = A.work().map(i => ({ i, r: A.taskRisk(i) })).filter(x => x.r.score > 0).sort((a, b) => b.r.score - a.r.score || A.byPriority(a.i, b.i)).slice(0, 12);
             return {
                 sub: `${open.length} open · score = probability × impact (1–25)`,
                 html: `<div class="grid" style="grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); align-items: start;">
                     <div>${list.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>Risk</th><th>Score</th><th>Owner</th><th>Status</th><th></th></tr></thead><tbody>
-                        ${list.map(r => `<tr style="${r.status === 'closed' ? 'opacity: 0.6;' : ''}"><td><strong>${esc(r.title)}</strong>${r.response ? `<div class="muted small">Response: ${esc(r.response)}</div>` : ''}</td>
+                        ${list.map(r => `<tr style="${r.status === 'closed' ? 'opacity: 0.6;' : ''}"><td><strong>${esc(r.title)}</strong>${r.response ? `<div class="muted small">Response: ${esc(r.response)}</div>` : ''}${r.itemId && A.item(r.itemId) ? `<div class="small"><button class="linklike" data-act="openItem" data-id="${r.itemId}">↳ <span class="key">${A.keyOf(A.item(r.itemId))}</span> ${esc(A.item(r.itemId).title)}</button></div>` : ''}</td>
                             <td><span class="pill ${scoreClass(r.probability * r.impact)}" title="P${r.probability} × I${r.impact}">${r.probability * r.impact}</span></td>
                             <td><select class="select" style="min-width: 130px;" data-change="riskOwner" data-id="${r.id}" aria-label="Owner of ${esc(r.title)}">${memberOptions(r.ownerId, 'No owner')}</select></td>
                             <td><button class="btn btn-ghost btn-sm" data-act="riskToggle" data-id="${r.id}">${r.status === 'open' ? 'Close' : 'Reopen'}</button></td>
                             <td><button class="icon-btn" data-act="riskDelete" data-id="${r.id}" aria-label="Delete ${esc(r.title)}">✕</button></td></tr>`).join('')}</tbody></table></div>`
-                        : '<div class="card empty"><div class="big">⚠️</div><h3>No risks logged</h3><p>What could go wrong, or unexpectedly well? Log it with an owner and a response.</p></div>'}</div>
+                        : '<div class="card empty"><div class="big">⚠️</div><h3>No risks logged</h3><p>What could go wrong, or unexpectedly well? Log it with an owner and a response.</p></div>'}
+                    ${risky.length ? `<div class="card" style="margin-top: 1rem;"><h3>⚠ Risky tasks</h3><p class="muted small" style="margin-bottom: 0.5rem;">From each task's risk rating, risks linked to it, and warning signs: overdue, waiting on late work, due soon but not started, or nobody assigned.</p>
+                        <div class="table-wrap"><table class="tbl"><thead><tr><th>Task</th><th>Score</th><th>Why</th><th>Assignee</th></tr></thead><tbody>
+                        ${risky.map(({ i, r }) => `<tr class="clickable" data-act="openItem" data-id="${i.id}"><td>${A.prioBadge(i)} <span class="key">${A.keyOf(i)}</span> ${esc(i.title)}</td><td><span class="pill ${scoreClass(r.score)}">${r.score}</span></td><td class="small">${r.reasons.map(esc).join('<br>')}</td><td>${A.avatars(i)}</td></tr>`).join('')}
+                        </tbody></table></div></div>` : ''}</div>
                     <div class="grid">
-                        <div class="card"><h3>Heat map (open risks)</h3><div class="heat" aria-label="Probability by impact">${heat}</div><p class="muted small" style="margin-top: 0.4rem;">Rows: probability · Columns: impact</p></div>
+                        <div class="card"><div class="ed-sec-head"><h3>Heat map</h3><div class="seg small" role="radiogroup" aria-label="Show on the heat map"><button role="radio" aria-checked="${mode === 'risks'}" data-act="heatMode" data-v="risks">Risks (${open.length})</button><button role="radio" aria-checked="${mode === 'tasks'}" data-act="heatMode" data-v="tasks">Tasks (${ratedTasks.length})</button></div></div>
+                            <div class="heat" aria-label="${mode === 'tasks' ? 'Likelihood' : 'Probability'} by impact">${heat}</div>
+                            <p class="muted small" style="margin-top: 0.4rem;">Rows: ${mode === 'tasks' ? 'likelihood' : 'probability'} · Columns: impact${mode === 'tasks' ? ' · Rate a task in its editor (Risk: L × I). Hover a cell to see which.' : ''}</p></div>
                         <form class="card" data-form="riskAdd"><h3>Add a risk</h3>
                             <div class="field"><label for="rTitle">Risk</label><input class="input" id="rTitle" name="title" required maxlength="140" placeholder="e.g. Supplier delivers late"></div>
                             <div class="row"><div class="field"><label for="rP">Probability (1–5)</label><select class="select" id="rP" name="probability">${[1, 2, 3, 4, 5].map(n => `<option ${n === 3 ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
                                 <div class="field"><label for="rI">Impact (1–5)</label><select class="select" id="rI" name="impact">${[1, 2, 3, 4, 5].map(n => `<option ${n === 3 ? 'selected' : ''}>${n}</option>`).join('')}</select></div></div>
                             <div class="field"><label for="rOwner">Owner</label><select class="select" id="rOwner" name="ownerId">${memberOptions('', 'No owner')}</select></div>
                             <div class="field"><label for="rResp">Response plan</label><input class="input" id="rResp" name="response" maxlength="200" placeholder="Avoid, reduce, transfer, or accept: how?"></div>
+                            <div class="field"><label for="rItem">Related task <span class="muted">(optional)</span></label><select class="select" id="rItem" name="itemId"><option value="">None</option>${A.work().filter(i => i.status !== 'done').map(i => `<option value="${i.id}">${A.keyOf(i)} ${esc(i.title)}</option>`).join('')}</select></div>
                             <button class="btn btn-primary" type="submit">Add risk</button></form>
                     </div></div>`
             };
@@ -535,9 +612,10 @@
     });
     A.action('riskAdd', (form, v) => {
         if (!v.title.trim()) return;
-        A.P.risks.push({ id: PMT.uid('r_'), title: v.title.trim(), probability: Number(v.probability), impact: Number(v.impact), ownerId: v.ownerId || null, response: v.response.trim(), status: 'open', createdAt: new Date().toISOString() });
+        A.P.risks.push({ id: PMT.uid('r_'), title: v.title.trim(), probability: Number(v.probability), impact: Number(v.impact), ownerId: v.ownerId || null, response: v.response.trim(), itemId: v.itemId || null, status: 'open', createdAt: new Date().toISOString() });
         A.commit(`Logged risk "${v.title.trim()}"`, 'Risk added', 'good');
     });
+    A.action('heatMode', el => { A.state.heatMode = el.dataset.v; A.render(); });
     A.action('riskOwner', el => { A.P.risks.find(r => r.id === el.dataset.id).ownerId = el.value || null; A.commit(); });
     A.action('riskToggle', el => { const r = A.P.risks.find(x => x.id === el.dataset.id); r.status = r.status === 'open' ? 'closed' : 'open'; A.commit(`Risk "${r.title}" ${r.status}`); });
     A.action('riskDelete', el => { const r = A.P.risks.find(x => x.id === el.dataset.id); if (!confirm(`Delete risk "${r.title}"?`)) return; A.P.risks = A.P.risks.filter(x => x !== r); A.commit(`Deleted risk "${r.title}"`); });
@@ -556,9 +634,15 @@
                         <div class="field"><label for="sDesc">Description</label><textarea class="textarea" id="sDesc" name="description" maxlength="300">${esc(P.description)}</textarea></div>
                         <div class="row">
                             <div class="field"><label for="sStart">Start date</label><input class="input" type="date" id="sStart" name="startDate" value="${P.startDate}"></div>
+                            <div class="field"><label for="sEnd">Target completion date</label><input class="input" type="date" id="sEnd" name="endDate" value="${P.endDate || ''}"><span class="hint">Shown on the Overview; owners and managers get reminders as it gets close.</span></div>
                             ${F.iterations ? `<div class="field"><label for="sLen">${F.iterName} length (working days)</label><input class="input" type="number" min="1" max="30" id="sLen" name="iterationDays" value="${P.settings.iterationDays}"><span class="hint">Applies to ${F.iterName.toLowerCase()}s planned from now on.</span></div>` : ''}
                             ${F.flow ? `<div class="field"><label for="sWip">Work-in-progress limit</label><input class="input" type="number" min="1" max="50" id="sWip" name="wipLimit" value="${P.settings.wipLimit}"></div>` : ''}
                         </div>
+                        <fieldset class="reminder-set"><legend class="label">⏰ Email reminders</legend>
+                            <label class="check-row"><input type="checkbox" name="remindersOn" ${P.settings.reminders?.enabled === false ? '' : 'checked'}> <span>Remind people about due dates</span></label>
+                            <div class="field" style="max-width: 300px;"><label for="sRemDays">Assignees are reminded</label><select class="select" id="sRemDays" name="remindersDays">${[[0, 'on the day only'], [1, '1 day before'], [2, '2 days before'], [3, '3 days before'], [7, '1 week before']].map(([d, l]) => `<option value="${d}" ${Number(P.settings.reminders?.daysBefore ?? 1) === d ? 'selected' : ''}>${l}</option>`).join('')}</select>
+                                <span class="hint">Tasks and subtasks with a due date and an assignee: before, on the day, and once if overdue. Milestones and the target completion date go to the owner and managers.${PMT.cloud ? '' : ' Needs the PM Ready server.'}</span></div>
+                        </fieldset>
                         <button class="btn btn-primary" type="submit">Save details</button></form>
                     <div class="card"><h3>Data</h3>
                         <p class="small muted" style="margin-bottom: 0.8rem;">This project is saved in this browser only. Export it to back it up or open it on another device (Import on the projects page).</p>
@@ -601,6 +685,8 @@
         if (v.startDate) P.startDate = D.nextWorkday(v.startDate);
         if (v.iterationDays) P.settings.iterationDays = Math.max(1, Math.min(30, Number(v.iterationDays)));
         if (v.wipLimit) P.settings.wipLimit = Math.max(1, Math.min(50, Number(v.wipLimit)));
+        P.endDate = v.endDate || null;
+        P.settings.reminders = { enabled: !!v.remindersOn, daysBefore: Number(v.remindersDays ?? 1) };
         document.title = `${P.name} - PM Ready Project Tool`;
         A.commit('Updated project details', 'Saved', 'good');
     });

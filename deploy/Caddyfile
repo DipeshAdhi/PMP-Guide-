@@ -1,0 +1,22 @@
+# Caddy gets and renews the HTTPS certificate for DOMAIN automatically (Let's Encrypt).
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+	# Uploads are capped at 10 MB by the app; allow a little room for the request itself
+	request_body {
+		max_size 12MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	reverse_proxy app:4000
+}
+
+# Another project later? Add a block like this and run: docker compose restart caddy
+# other.{$DOMAIN} {
+# 	reverse_proxy other-app:3000
+# }

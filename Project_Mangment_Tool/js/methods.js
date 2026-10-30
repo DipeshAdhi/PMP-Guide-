@@ -77,7 +77,8 @@
         milestones: { icon: '🏁', label: 'Milestones', desc: 'Checkpoints with target dates, reached when their linked work is done.', base: c => c.planning === 'upfront' || c.tracking === 'schedule' },
         changes: { icon: '📝', label: 'Change requests', desc: 'Log, assess, and approve changes before they enter the plan.', base: c => c.change === 'formal' },
         moscow: { icon: '🎯', label: 'MoSCoW priorities', desc: 'Must / Should / Could / Won\'t on every item, with the 60% Must check.', base: c => c.prioritisation === 'moscow' },
-        wip: { icon: '🚦', label: 'Work-in-progress limit', desc: 'Cap how many items can be in progress at once.', base: c => c.delivery === 'flow' }
+        wip: { icon: '🚦', label: 'Work-in-progress limit', desc: 'Cap how many items can be in progress at once.', base: c => c.delivery === 'flow' },
+        resources: { icon: '📌', label: 'Resources', desc: 'One place for important links and files: project resources plus every link and attachment on tasks.', base: () => false }
     };
 
     // method + the project's extra tools ({ wbs: true, ... }) → what the app shows
@@ -107,11 +108,12 @@
             defaultIterationDays: single?.iterationDays || 10
         };
         f.workLabel = f.hierarchy ? 'Work breakdown' : f.moscow ? 'Requirements' : 'Backlog';
-        f.views = ['overview', 'work', 'board', 'calendar']
+        f.views = ['overview', 'srs', 'work', 'board', 'calendar']
             .concat(f.iterations ? ['iterations'] : [])
             .concat(f.timeline ? ['timeline'] : [])
             .concat(f.schedule ? ['schedule'] : [])
             .concat(f.milestones ? ['milestones'] : [])
+            .concat(tools.resources ? ['resources'] : [])
             .concat(['team'])
             .concat(f.formalChange ? ['changes'] : [])
             .concat(['risks', 'settings']);
@@ -150,7 +152,7 @@
     }
 
     // ─── Picker UI (used by the new-project wizard and settings) ───
-    const VIEW_LABELS = { overview: 'Overview', work: 'Work', board: 'Board', calendar: 'Calendar', iterations: 'Iterations', timeline: 'Timeline', schedule: 'Gantt chart', milestones: 'Milestones', team: 'Team', changes: 'Change requests', risks: 'Risks', settings: 'Settings' };
+    const VIEW_LABELS = { overview: 'Overview', work: 'Work', board: 'Board', calendar: 'Calendar', iterations: 'Iterations', timeline: 'Timeline', schedule: 'Gantt chart', milestones: 'Milestones', srs: 'Pre-planning (SRS)', resources: 'Resources', team: 'Team', changes: 'Change requests', risks: 'Risks', settings: 'Settings' };
 
     function renderMethodPicker(el, initial, onChange) {
         let value = JSON.parse(JSON.stringify(initial || { mode: 'single', key: 'scrum' }));

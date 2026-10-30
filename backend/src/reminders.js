@@ -1,5 +1,5 @@
 /* Due-date reminder emails, checked every REMINDER_EVERY_MIN minutes (default 30).
-   • Tasks and subtasks with a due date and an assignee → the assignee:
+   • Tasks and subtasks with a due date → every assignee (main assignee and everyone marked R in RACI):
        "due soon" (within the project's reminder window, default 1 day), "due today", "overdue" (once)
    • Milestones (target date, not reached) and the project's target completion date
        → the project owner and managers (window: 3 and 7 days)
@@ -49,16 +49,22 @@ export function createReminders(repo, mailer) {
 
             // Tasks and subtasks → assignee
             for (const it of items) {
-                if (!it.dueDate || it.status === 'done' || !it.assigneeId) continue;
-                const m = members.find(x => x.id === it.assigneeId);
-                if (!m || !realEmail(m.email)) continue;
+                if (!it.dueDate || it.status === 'done') continue;
+                // Everyone Responsible (RACI "R"), plus the main assignee
+                const ids = Object.entries(it.raci || {}).filter(([, v]) => v === 'R').map(([k]) => k);
+                if (it.assigneeId && !ids.includes(it.assigneeId)) ids.push(it.assigneeId);
+                if (!ids.length) continue;
                 const w = whenFor(today, it.dueDate, windowDays);
                 if (!w) continue;
-                const key = `${p.id}:${it.id}:${w.when}:${it.dueDate}`;
-                if (await sendOnce(key, p.id, m.email.toLowerCase(), {
-                    name: m.name, title: `${doc.key || ''}-${it.number || ''} ${it.title}`.replace(/^-\s/, ''), project: doc.name || p.name,
-                    when: w.when, inDays: w.d, date: pretty(it.dueDate), what: 'task', link: link(`&item=${encodeURIComponent(it.id)}`)
-                })) sent++;
+                for (const id of ids) {
+                    const m = members.find(x => x.id === id);
+                    if (!m || !realEmail(m.email)) continue;
+                    const key = `${p.id}:${it.id}:${w.when}:${it.dueDate}${id === it.assigneeId ? '' : ':' + id}`;
+                    if (await sendOnce(key, p.id, m.email.toLowerCase(), {
+                        name: m.name, title: `${doc.key || ''}-${it.number || ''} ${it.title}`.replace(/^-\s/, ''), project: doc.name || p.name,
+                        when: w.when, inDays: w.d, date: pretty(it.dueDate), what: 'task', link: link(`&item=${encodeURIComponent(it.id)}`)
+                    })) sent++;
+                }
             }
 
             // Milestones and the target completion date → owner and managers

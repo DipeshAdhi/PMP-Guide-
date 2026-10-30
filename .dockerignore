@@ -1,0 +1,9 @@
+.git
+.github
+.claude
+**/node_modules
+**/.env
+**/.env.*
+!backend/.env.example
+**/.DS_Store
+docs
