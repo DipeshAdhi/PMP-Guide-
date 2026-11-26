@@ -20,6 +20,8 @@
      comments        { id, projectId, itemId | null (null = project discussion), userId, text, mentions: [email],
                        resolved, resolvedBy, resolvedAt, createdAt, editedAt }
      reminders       { id (= project:item:kind:date), projectId, sentAt }   so each reminder goes out once
+     courseEvents    { id, userId, at, day (YYYY-MM-DD), module, kind: read|tried|checked|passed, score }
+     integrations    { id (= projectId), slack: { url, events }, teams: { url, events }, github: { secret, autoDone, lastEvent, lastEventAt } }
      files (GridFS)  file bytes + metadata { projectId, itemId, name, type, size, uploadedBy }
 
    status 'pending' + userId null = added by email before that person
@@ -30,10 +32,12 @@ import { randomUUID } from 'node:crypto';
 
 export const newId = prefix => `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
 const now = () => new Date().toISOString();
+// Calendar day on the server (Asia/Kathmandu on the VPS) for daily charts
+export const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const escapeRegex = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export function createRepo({ cols, files }) {
-    const { users, sessions, companies, companyMembers, projects, projectMembers, course, audit, emails, tokens, avatars, comments, reminders } = cols;
+    const { users, sessions, companies, companyMembers, projects, projectMembers, course, audit, emails, tokens, avatars, comments, reminders, courseEvents, integrations } = cols;
 
     return {
         // ─── Users ───
@@ -141,6 +145,8 @@ export function createRepo({ cols, files }) {
         // ─── Course progress (one record per user) ───
         course: {
             get: userId => course.findOne({ id: userId }),
+            forUsers: ids => ids.length ? course.find({ id: { $in: ids } }) : [],
+            all: () => course.find({}, { fields: ['id', 'data', 'modulesDone', 'updatedAt'] }),
             async save(userId, data, modulesDone) {
                 const rec = { data, modulesDone, updatedAt: now() };
                 if (!(await course.update({ id: userId }, rec))) await course.insert({ id: userId, ...rec });
@@ -180,6 +186,16 @@ export function createRepo({ cols, files }) {
         // ─── Attachments (bytes in file storage, list kept in the project document) ───
         files,
 
+        // ─── Integrations per project (Slack/Teams webhooks, GitHub secret); id = projectId ───
+        integrations: {
+            get: id => integrations.findOne({ id }),
+            async set(id, rec) {
+                const { id: _drop, ...rest } = rec;
+                if (await integrations.findOne({ id })) await integrations.update({ id }, rest);
+                else await integrations.insert({ id, ...rest });
+            }
+        },
+
         // ─── Reminders already sent ───
         reminders: {
             sent: async id => !!(await reminders.findOne({ id })),
@@ -187,6 +203,15 @@ export function createRepo({ cols, files }) {
         },
         // Every live project (for the reminder job)
         allProjects: () => projects.find({ deletedAt: null }, { fields: ['id', 'name', 'doc', 'companyId'] }),
+
+        // ─── Course engagement (one event per step completed) ───
+        courseEvents: {
+            async add(userId, events) {
+                const at = now(), day = localDay();
+                for (const e of events) await courseEvents.insert({ id: newId('ce'), userId, at, day, ...e });
+            },
+            since: (iso, userIds) => courseEvents.find(userIds ? { at: { $gte: iso }, userId: { $in: userIds } } : { at: { $gte: iso } }, { sort: { at: 1 } })
+        },
 
         // ─── Profile pictures ───
         avatars: {

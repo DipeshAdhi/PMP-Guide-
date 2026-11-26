@@ -64,11 +64,13 @@ export async function connectMongo({ uri, dbName }) {
     // Accounts made before email confirmation existed count as confirmed
     await db.collection('users').updateMany({ emailVerified: { $exists: false } }, { $set: { emailVerified: true } });
 
-    const names = ['users', 'sessions', 'companies', 'companyMembers', 'projects', 'projectMembers', 'course', 'audit', 'emails', 'tokens', 'avatars', 'comments', 'reminders'];
+    const names = ['users', 'sessions', 'companies', 'companyMembers', 'projects', 'projectMembers', 'course', 'audit', 'emails', 'tokens', 'avatars', 'comments', 'reminders', 'courseEvents', 'integrations'];
     const cols = Object.fromEntries(names.map(n => [n, collection(db.collection(n))]));
     await Promise.all([
         db.collection('comments').createIndex({ projectId: 1, itemId: 1, createdAt: 1 }),
-        db.collection('files.files').createIndex({ 'metadata.projectId': 1 })
+        db.collection('files.files').createIndex({ 'metadata.projectId': 1 }),
+        db.collection('courseEvents').createIndex({ at: -1 }),
+        db.collection('courseEvents').createIndex({ userId: 1, at: -1 })
     ]);
 
     // Attachments: GridFS keeps files of any size in MongoDB, in 255 KB chunks
@@ -90,6 +92,15 @@ export async function connectMongo({ uri, dbName }) {
         async totalForProject(projectId) {
             const [r] = await db.collection('files.files').aggregate([{ $match: { 'metadata.projectId': projectId } }, { $group: { _id: null, n: { $sum: '$length' } } }]).toArray();
             return r ? r.n : 0;
+        },
+        // Bytes and file count grouped by project or by uploader, for a set of projects
+        async usage(projectIds, by = 'projectId') {
+            if (!projectIds.length) return [];
+            const rows = await db.collection('files.files').aggregate([
+                { $match: { 'metadata.projectId': { $in: projectIds } } },
+                { $group: { _id: `$metadata.${by}`, bytes: { $sum: '$length' }, files: { $sum: 1 } } }
+            ]).toArray();
+            return rows.map(r => ({ key: r._id, bytes: r.bytes, files: r.files }));
         }
     };
     return { cols, files, close: () => client.close(), ping: () => db.command({ ping: 1 }) };

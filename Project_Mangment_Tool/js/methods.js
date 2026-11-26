@@ -78,7 +78,8 @@
         changes: { icon: '📝', label: 'Change requests', desc: 'Log, assess, and approve changes before they enter the plan.', base: c => c.change === 'formal' },
         moscow: { icon: '🎯', label: 'MoSCoW priorities', desc: 'Must / Should / Could / Won\'t on every item, with the 60% Must check.', base: c => c.prioritisation === 'moscow' },
         wip: { icon: '🚦', label: 'Work-in-progress limit', desc: 'Cap how many items can be in progress at once.', base: c => c.delivery === 'flow' },
-        resources: { icon: '📌', label: 'Resources', desc: 'One place for important links and files: project resources plus every link and attachment on tasks.', base: () => false }
+        resources: { icon: '📌', label: 'Resources', desc: 'One place for important links and files: project resources plus every link and attachment on tasks.', base: () => false },
+        time: { icon: '⏱', label: 'Time tracking', desc: 'Log hours on tasks (or run a timer), weekly timesheets, and estimate vs actual hours.', base: () => false, on: true }
     };
 
     // method + the project's extra tools ({ wbs: true, ... }) → what the app shows
@@ -88,7 +89,8 @@
         const locked = {}, tools = {};
         Object.entries(TOOLS).forEach(([k, t]) => {
             locked[k] = t.base(c);
-            tools[k] = locked[k] || extraTools[k] === true;
+            // `on: true` tools start switched on until someone turns them off
+            tools[k] = locked[k] || extraTools[k] === true || (t.on === true && extraTools[k] === undefined);
         });
         const f = {
             caps: c, locked, tools,
@@ -104,17 +106,19 @@
             ranked: c.prioritisation === 'ordered',
             points: tools.iterations || c.tracking === 'burndown',
             flowMetrics: c.delivery === 'flow' || c.tracking === 'flow' || tools.wip,
+            time: tools.time,
             iterName: single?.iterationName || 'Sprint',
             defaultIterationDays: single?.iterationDays || 10
         };
         f.workLabel = f.hierarchy ? 'Work breakdown' : f.moscow ? 'Requirements' : 'Backlog';
-        f.views = ['overview', 'srs', 'work', 'board', 'calendar']
+        f.views = ['overview', 'srs', 'work', 'sheet', 'board', 'calendar']
             .concat(f.iterations ? ['iterations'] : [])
             .concat(f.timeline ? ['timeline'] : [])
             .concat(f.schedule ? ['schedule'] : [])
             .concat(f.milestones ? ['milestones'] : [])
             .concat(tools.resources ? ['resources'] : [])
-            .concat(['team'])
+            .concat(tools.time ? ['time'] : [])
+            .concat(['files', 'team', 'org'])
             .concat(f.formalChange ? ['changes'] : [])
             .concat(['risks', 'settings']);
         return f;
@@ -152,7 +156,7 @@
     }
 
     // ─── Picker UI (used by the new-project wizard and settings) ───
-    const VIEW_LABELS = { overview: 'Overview', work: 'Work', board: 'Board', calendar: 'Calendar', iterations: 'Iterations', timeline: 'Timeline', schedule: 'Gantt chart', milestones: 'Milestones', srs: 'Pre-planning (SRS)', resources: 'Resources', team: 'Team', changes: 'Change requests', risks: 'Risks', settings: 'Settings' };
+    const VIEW_LABELS = { overview: 'Overview', work: 'Work', board: 'Board', calendar: 'Calendar', iterations: 'Iterations', timeline: 'Timeline', schedule: 'Gantt chart', milestones: 'Milestones', srs: 'Pre-planning (SRS)', resources: 'Resources', sheet: 'Sheet', files: 'Files', org: 'Org chart', time: 'Timesheets', team: 'Team', changes: 'Change requests', risks: 'Risks', settings: 'Settings' };
 
     function renderMethodPicker(el, initial, onChange) {
         let value = JSON.parse(JSON.stringify(initial || { mode: 'single', key: 'scrum' }));

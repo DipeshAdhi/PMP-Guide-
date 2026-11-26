@@ -428,6 +428,8 @@
     // Owner and managers always; others only in browser-only mode or when the team is unlocked
     const canManageTeam = () => !PMT.cloud || ['owner', 'manager'].includes(A.meta?.role);
     const canEditTeam = () => !A.readOnly && (canManageTeam() || A.P.settings.team?.locked === false);
+    A.canEditTeam = canEditTeam;
+    A.teamRoles = () => teamSettings().roles;
     function teamSettingsCard(T) {
         return `<div class="card" style="margin-top: 1rem;"><h3>⚙️ Team settings</h3>
             <p class="muted small" style="margin-bottom: 0.7rem;">Roles people can be given in this project (pick from the list or type a new one), and who may change the team.</p>
@@ -621,6 +623,25 @@
     A.action('riskDelete', el => { const r = A.P.risks.find(x => x.id === el.dataset.id); if (!confirm(`Delete risk "${r.title}"?`)) return; A.P.risks = A.P.risks.filter(x => x !== r); A.commit(`Deleted risk "${r.title}"`); });
 
     // ══════════════════════════ Settings ══════════════════════════
+    // Storage and size of this project (owner and managers, server mode)
+    const fmtBytes = n => !n ? '0 B' : n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(2)} GB`;
+    async function loadUsage() {
+        const el = document.getElementById('usageCard');
+        if (!el) return;
+        try {
+            const u = await PMAccount.api('GET', `/projects/${encodeURIComponent(A.P.id)}/usage`);
+            const max = Math.max(1, ...u.storage.byPerson.map(p => p.bytes));
+            el.innerHTML = `<h3>💾 Storage &amp; usage</h3>
+                <div class="grid grid-2" style="gap: 0.6rem; margin-bottom: 0.8rem;">
+                    <div class="kpi"><div class="n" style="font-size: 1.3rem;">${fmtBytes(u.storage.bytes)}</div><div class="l">${u.storage.files} file${u.storage.files === 1 ? '' : 's'} attached</div></div>
+                    <div class="kpi"><div class="n" style="font-size: 1.3rem;">${u.people.active}</div><div class="l">people with access${u.people.pending ? ` · ${u.people.pending} invited` : ''}</div></div>
+                    <div class="kpi"><div class="n" style="font-size: 1.3rem;">${u.work.done}/${u.work.total}</div><div class="l">work items done</div></div>
+                    <div class="kpi"><div class="n" style="font-size: 1.3rem;">${u.comments}</div><div class="l">comments</div></div>
+                </div>
+                ${u.storage.byPerson.length ? `<p class="small" style="margin-bottom: 0.3rem;"><strong>Uploaded by</strong></p>${u.storage.byPerson.map(p => `<div class="usage-row"><span>${esc(p.name)}</span><span class="bar"><span style="width:${p.bytes / max * 100}%"></span></span><b>${fmtBytes(p.bytes)}</b></div>`).join('')}` : '<p class="muted small">No files attached yet.</p>'}
+                <p class="muted small" style="margin-top: 0.6rem;">${u.company ? 'This is a company project: its storage counts toward the company (see the company page).' : 'Storage counts toward your personal account.'}</p>`;
+        } catch (e) { el.innerHTML = `<h3>💾 Storage &amp; usage</h3><p class="muted small">${esc(e.userMessage || 'Could not load usage.')}</p>`; }
+    }
     let pendingMethod = null;
     A.register('settings', {
         render() {
@@ -644,9 +665,12 @@
                                 <span class="hint">Tasks and subtasks with a due date and an assignee: before, on the day, and once if overdue. Milestones and the target completion date go to the owner and managers.${PMT.cloud ? '' : ' Needs the PM Ready server.'}</span></div>
                         </fieldset>
                         <button class="btn btn-primary" type="submit">Save details</button></form>
+                    ${PMT.cloud && ['owner', 'manager'].includes(A.meta?.role) ? '<div class="card" id="usageCard"><h3>💾 Storage &amp; usage</h3><p class="muted small">Loading…</p></div>' : ''}
                     <div class="card"><h3>Data</h3>
-                        <p class="small muted" style="margin-bottom: 0.8rem;">This project is saved in this browser only. Export it to back it up or open it on another device (Import on the projects page).</p>
+                        <p class="small muted" style="margin-bottom: 0.8rem;">${PMT.cloud ? 'This project is saved to your account on the server. Export a copy (.json) as a backup or to move it elsewhere.' : 'This project is saved in this browser only. Export it to back it up or open it on another device (Import on the projects page).'}</p>
                         <div class="toolbar"><button class="btn btn-ghost" data-act="exportProject">⬇ Export (.json)</button><button class="btn btn-danger" data-act="deleteProject">Delete project</button></div></div>
+                    ${sidebarCard()}
+                    ${PMT.cloud && ['owner', 'manager'].includes(A.meta?.role) ? '<div class="card" id="intCard" style="grid-column: 1 / -1;"><h3>🔌 Integrations</h3><p class="muted small">Loading…</p></div>' : integrationsOffline()}
                     <div class="card" style="grid-column: 1 / -1;"><h3>Tools</h3>
                         <p class="small muted" style="margin-bottom: 0.8rem;">Add any project management tool to this project, whatever the methodology. Tools that come with <strong>${esc(PMT.methodName(P.method))}</strong> are always on. Switching a tool off hides it; its data is kept.</p>
                         <div id="toolPicker"></div></div>
@@ -658,6 +682,9 @@
             };
         },
         mount() {
+            loadUsage();
+            if (A.loadIntegrations) A.loadIntegrations();
+            if (A.state.scrollTo) { const el = document.getElementById(A.state.scrollTo); A.state.scrollTo = null; if (el) requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' })); }
             PMT.renderToolPicker(document.getElementById('toolPicker'), A.P.method, A.P.settings.tools, tools => {
                 const before = A.F.tools;
                 A.P.settings.tools = tools;
@@ -677,6 +704,37 @@
             });
         }
     });
+    // ─── Sidebar: choose which pages this project shows ───
+    const ESSENTIALS = ['overview', 'work', 'board', 'calendar', 'iterations', 'schedule', 'team', 'time', 'files', 'settings'];
+    function sidebarCard() {
+        const F = A.F, hidden = A.P.settings.hiddenViews || [];
+        const label = v => A.viewLabel(v);
+        const placed = new Set();
+        const groups = A.NAV_SECTIONS.map(([t, keys]) => [t, keys.filter(v => F.allViews.includes(v))]).concat([['Other', F.allViews.filter(v => !A.NAV_SECTIONS.some(([, k]) => k.includes(v)))]]);
+        const row = v => { placed.add(v); const always = A.ALWAYS_SHOWN.includes(v); return `<label class="sb-row ${always ? 'locked' : ''}"><span aria-hidden="true">${A.ICONS[v] || ''}</span><span>${esc(label(v))}</span>
+            <input type="checkbox" class="switch" data-change="sbToggle" data-v="${v}" ${always || !hidden.includes(v) ? 'checked' : ''} ${always || A.readOnly ? 'disabled' : ''} aria-label="Show ${esc(label(v))} in the sidebar"></label>`; };
+        return `<div class="card" id="sidebarCard" style="grid-column: 1 / -1;"><h3>🧭 Sidebar</h3>
+            <p class="small muted" style="margin-bottom: 0.8rem;">Choose the pages this project shows in the sidebar. Hiding a page keeps its data; switch it back on any time. Overview, ${esc(label('work'))} and Settings always stay. This applies to everyone on the project.</p>
+            <div class="toolbar" style="margin-bottom: 0.8rem;"><button class="btn btn-ghost btn-sm" data-act="sbPreset" data-v="essentials" ${A.readOnly ? 'disabled' : ''}>Essentials only</button><button class="btn btn-ghost btn-sm" data-act="sbPreset" data-v="all" ${A.readOnly ? 'disabled' : ''}>Show everything</button><span class="muted small">${F.allViews.length - F.views.length} of ${F.allViews.length} pages hidden</span></div>
+            <div class="sb-groups">${groups.filter(([, k]) => k.length).map(([t, keys]) => `<div><div class="nav-h" style="padding: 0 0 0.3rem;">${esc(t)}</div>${keys.map(row).join('')}</div>`).join('')}</div></div>`;
+    }
+    function integrationsOffline() {
+        if (PMT.cloud) return '';
+        return '<div class="card" style="grid-column: 1 / -1;"><h3>🔌 Integrations</h3><p class="muted small">Slack, Microsoft Teams, and GitHub need the PM Ready server (sign in to an account). Google Drive, OneDrive, Figma, and GitHub links pasted on tasks work everywhere and show up on the Files page.</p></div>';
+    }
+    A.action('sbToggle', el => {
+        const set = new Set(A.P.settings.hiddenViews || []);
+        el.checked ? set.delete(el.dataset.v) : set.add(el.dataset.v);
+        A.P.settings.hiddenViews = [...set];
+        A.refreshFeatures();
+        A.commit(null, `${el.checked ? 'Showing' : 'Hid'} ${A.viewLabel(el.dataset.v)}`);
+    });
+    A.action('sbPreset', el => {
+        A.P.settings.hiddenViews = el.dataset.v === 'all' ? [] : A.F.allViews.filter(v => !ESSENTIALS.includes(v));
+        A.refreshFeatures();
+        A.commit('Changed the sidebar', el.dataset.v === 'all' ? 'Showing every page' : 'Sidebar trimmed to the essentials', 'good');
+    });
+
     A.action('settingsSave', (form, v) => {
         const P = A.P;
         if (!v.name.trim()) return toast('The project needs a name.', 'warn');

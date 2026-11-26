@@ -22,6 +22,7 @@
 
 <script src="../assets/js/account.js"></script>
 <script src="../Project_Mangment_Tool/js/ui.js"></script>
+<script src="charts.js"></script>
 <script>
 const A = window.PMAccount;
 const { esc, toast } = PMT.ui;
@@ -43,9 +44,62 @@ async function load() {
     render();
 }
 
+let view = 'staff', dash = null;
+// Company dashboard (owners/admins): storage and staff course progress
+async function loadDash() {
+    try { dash = await A.api('GET', `/companies/${encodeURIComponent(id)}/dashboard`); }
+    catch (e) { dash = { error: e.userMessage || 'Could not load the dashboard.' }; }
+    render();
+}
+function storageView() {
+    if (!dash) return '<p class="muted">Loading…</p>';
+    if (dash.error) return `<p class="note warn">${esc(dash.error)}</p>`;
+    const C = PMCharts, s = dash.storage;
+    const maxP = Math.max(1, ...dash.projects.map(p => p.bytes)), maxU = Math.max(1, ...s.byPerson.map(p => p.bytes));
+    const row = (name, sub, bytes, max, files) => `<div class="store-row"><div class="store-name"><span><strong>${esc(name)}</strong>${sub ? ` <span class="muted small">${esc(sub)}</span>` : ''}</span>
+        <div class="pc-prog-bar" data-tip="${esc(`${name}: ${C.bytes(bytes)} in ${files} file${files === 1 ? '' : 's'}`)}" tabindex="0"><i style="width:${bytes / max * 100}%"></i></div></div><b>${C.bytes(bytes)}</b></div>`;
+    return `<div class="kpis">
+            <div class="card kpi"><div class="n">${C.bytes(s.bytes)}</div><div class="l">Storage used by company projects</div></div>
+            <div class="card kpi"><div class="n">${s.files}</div><div class="l">Files attached</div></div>
+            <div class="card kpi"><div class="n">${dash.seats.active}</div><div class="l">Staff seats in use${dash.seats.pending ? ` · ${dash.seats.pending} invited` : ''}</div></div>
+            <div class="card kpi"><div class="n">${dash.projects.length}</div><div class="l">Company projects</div></div>
+        </div>
+        <p class="muted small" style="margin-bottom: 1rem;">Storage limits arrive with plans and billing; for now this shows what each project and person uses.</p>
+        <div class="dash-grid">
+            <section class="card"><div class="chart-head"><h2>By project</h2></div>
+                ${dash.projects.length ? dash.projects.map(p => row(p.name, `${p.files} file${p.files === 1 ? '' : 's'} · ${p.done}/${p.total} done`, p.bytes, maxP, p.files)).join('') : '<p class="muted small">No projects yet.</p>'}</section>
+            <section class="card"><div class="chart-head"><h2>By person (uploaded)</h2></div>
+                ${s.byPerson.length ? s.byPerson.map(p => row(p.name, p.email, p.bytes, maxU, p.files)).join('') : '<p class="muted small">No files uploaded yet.</p>'}</section>
+        </div>`;
+}
+function courseView() {
+    if (!dash) return '<p class="muted">Loading…</p>';
+    if (dash.error) return `<p class="note warn">${esc(dash.error)}</p>`;
+    const C = PMCharts, list = dash.course;
+    const started = list.filter(l => l.started);
+    const avg = started.length ? Math.round(started.reduce((n, l) => n + l.percent, 0) / started.length) : 0;
+    return `<div class="kpis">
+            <div class="card kpi"><div class="n">${started.length}/${list.length}</div><div class="l">Staff who started the course</div></div>
+            <div class="card kpi"><div class="n">${avg}%</div><div class="l">Average progress (of those who started)</div></div>
+            <div class="card kpi"><div class="n">${list.filter(l => l.modulesDone === 8).length}</div><div class="l">Finished all 8 modules</div></div>
+        </div>
+        <section class="card dash-full"><div class="chart-head"><h2>Progress by person</h2></div>
+            ${list.length ? C.columns({ data: list.map(l => ({ label: l.name.split(' ')[0], value: l.percent, tip: `${l.name}: ${l.percent}% (${l.modulesDone}/8 modules)` })), max: 100, height: 140, label: 'Course progress per staff member, percent' }) : ''}
+        </section>
+        <section class="card"><div class="table-wrap"><table class="tbl"><thead><tr><th>Person</th><th style="min-width: 190px;">Progress</th><th>Modules</th><th>Now on</th><th>Avg score</th><th>Steps (30 days)</th><th>Last activity</th></tr></thead><tbody>
+            ${list.map(l => `<tr><td><span style="display: inline-flex; gap: 0.5rem; align-items: center;">${A.avatarHtml(l, 28)}<strong>${esc(l.name)}</strong></span><br><span class="muted small">${esc(l.email)}</span></td>
+                <td>${C.progress(l.percent, { label: `Progress of ${l.name}` })}<span class="muted small">${l.steps} of 24 steps</span></td><td>${l.modulesDone}/8</td>
+                <td class="small">${!l.started ? '<span class="muted">Not started</span>' : l.current ? `${l.current}. ${esc(dash.modules.find(m => m.id === l.current).title)}` : '<span class="pill done">Finished 🎉</span>'}</td>
+                <td>${l.avgScore == null ? '<span class="muted">—</span>' : `${l.avgScore}/3`}</td><td>${l.stepsLast30}</td>
+                <td class="small">${l.updatedAt ? when(l.updatedAt) : '—'}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No staff with an account yet.</td></tr>'}
+            </tbody></table></div>
+            <p class="muted small" style="margin-top: 0.5rem;">Shown to company owners and admins only. Staff see this note on their account page.</p></section>`;
+}
+
 function render() {
     const { company, role, members, projects } = data;
     const admin = role === 'owner' || role === 'admin';
+    if (admin && view !== 'staff' && !dash) loadDash();
     const active = members.filter(m => m.status === 'active').length;
     document.title = `${company.name} - PM Ready`;
     document.getElementById('main').innerHTML = `
@@ -54,6 +108,8 @@ function render() {
             <p class="muted">You are ${role === 'member' ? 'a staff member' : `the company ${ROLE[role].toLowerCase()}`} · created ${when(company.createdAt)}</p>
         </div>${admin ? `<a class="btn btn-primary" href="../Project_Mangment_Tool/index.html#new">＋ New company project</a>` : ''}</div>
 
+        ${admin ? `<div class="company-tabs" role="tablist" aria-label="Company views">${[['staff', '👥 Staff & projects'], ['storage', '💾 Storage'], ['course', '📘 Course progress']].map(([k, l]) => `<button type="button" class="btn btn-ghost btn-sm" role="tab" aria-selected="${view === k}" aria-pressed="${view === k}" data-view="${k}">${l}</button>`).join('')}</div>` : ''}
+        ${admin && view === 'storage' ? storageView() : admin && view === 'course' ? courseView() : `
         <div class="kpis">
             <div class="card kpi"><div class="n">${active}</div><div class="l">Staff with an account</div></div>
             <div class="card kpi"><div class="n">${members.length - active}</div><div class="l">Invited, not joined yet</div></div>
@@ -88,8 +144,15 @@ function render() {
                 ${projects.map(p => `<tr><td><a href="../Project_Mangment_Tool/project.html?id=${encodeURIComponent(p.id)}">${esc(p.name)}</a></td><td>${esc(p.owner)}</td><td>${p.people}</td>
                     <td style="min-width: 140px;"><div class="bar"><div style="width:${p.total ? Math.round(p.done / p.total * 100) : 0}%"></div></div><span class="muted small">${p.done}/${p.total} done</span></td><td class="small">${when(p.updatedAt)}</td></tr>`).join('')}
                 </tbody></table></div>` : `<p class="muted small">No projects yet.${admin ? ' Create one and choose this company under "Belongs to".' : ''}</p>`}
-        </section>`;
+        </section>`}`;
 }
+document.addEventListener('click', e => {
+    const v = e.target.closest('[data-view]');
+    if (!v) return;
+    view = v.dataset.view;
+    if (view !== 'staff') dash = null;   // fresh numbers each time
+    render();
+});
 
 const run = async (fn, ok) => {
     try { const r = await fn(); if (ok) toast(typeof ok === 'function' ? ok(r) : ok, 'good'); data = await A.api('GET', `/companies/${encodeURIComponent(id)}`); render(); }

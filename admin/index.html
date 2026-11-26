@@ -27,12 +27,77 @@
 
 <script src="../assets/js/account.js"></script>
 <script src="../Project_Mangment_Tool/js/ui.js"></script>
+<script src="../account/charts.js"></script>
 <script>
 const A = window.PMAccount;
 const { esc, toast } = PMT.ui;
 const when = d => d ? new Date(d).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '—';
-const state = { tab: 'users', q: '', page: 1 };
-let me;
+const state = { tab: 'users', q: '', page: 1, metric: 'learners', funnelTable: false, lq: '' };
+let me, courseData = null;
+
+// ─── 📈 Course engagement ───
+function courseTab(c) {
+    const C = PMCharts, t = c.totals;
+    const dayLabel = d => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    const metric = state.metric;
+    const daily = c.daily.map(d => ({ label: dayLabel(d.day), value: d[metric], tip: `${dayLabel(d.day)}: ${d[metric]} ${metric === 'learners' ? `learner${d.learners === 1 ? '' : 's'} active` : `step${d.steps === 1 ? '' : 's'} completed`}` }));
+    const kpi = (n, l) => `<div class="card kpi"><div class="n">${n}</div><div class="l">${l}</div></div>`;
+    const learners = c.learners.filter(l => !state.lq || `${l.name} ${l.email}`.toLowerCase().includes(state.lq.toLowerCase()));
+    return `
+        <div class="kpis">
+            ${kpi(t.learners, 'Learners who started')}
+            ${kpi(`${t.avgPercent}%`, 'Average progress')}
+            ${kpi(t.completed, 'Finished all 8 modules')}
+            ${kpi(t.active7, 'Active in the last 7 days')}
+            ${kpi(t.steps30, 'Steps completed (30 days)')}
+        </div>
+        <section class="card dash-full">
+            <div class="chart-head"><h2>${metric === 'learners' ? 'Learners active per day' : 'Steps completed per day'} · last 30 days</h2>
+                <div class="seg small" role="radiogroup" aria-label="Measure"><button role="radio" aria-checked="${metric === 'learners'}" data-metric="learners">Active learners</button><button role="radio" aria-checked="${metric === 'steps'}" data-metric="steps">Steps completed</button></div></div>
+            ${C.columns({ data: daily, axisEvery: 7, label: `${metric === 'learners' ? 'Learners active' : 'Steps completed'} per day, last 30 days` })}
+            <p class="muted small" style="margin-top: 0.6rem;">A step is reading a lesson, trying its tool, or passing its check (24 steps in the course). Daily activity is recorded from the day this dashboard was added; earlier progress still counts in the totals and charts below.</p>
+        </section>
+        <div class="dash-grid">
+            <section class="card">
+                <div class="chart-head"><h2>Where learners get to, by module</h2><button class="linklike small" data-funnel-table>${state.funnelTable ? 'Show chart' : 'Show as table'}</button></div>
+                ${state.funnelTable ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>Module</th><th>Read</th><th>Tried</th><th>Passed</th><th>Avg check score</th></tr></thead><tbody>
+                    ${c.funnel.map(f => `<tr><td>${f.id}. ${esc(f.title)}</td><td>${f.read}</td><td>${f.tried}</td><td>${f.passed}</td><td>${f.avgScore == null ? '—' : `${f.avgScore}/3`}</td></tr>`).join('')}</tbody></table></div>`
+                    : C.funnel({ rows: c.funnel.map(f => ({ label: `${f.id}. ${f.title}`, values: [f.read, f.tried, f.passed] })), series: [{ name: 'Read the lesson' }, { name: 'Tried the tool' }, { name: 'Passed the check' }], max: t.learners })}
+                <p class="muted small" style="margin-top: 0.6rem;">Bars are out of ${t.learners} learner${t.learners === 1 ? '' : 's'}. A drop between modules shows where people stop.</p>
+            </section>
+            <section class="card">
+                <div class="chart-head"><h2>Average check score per module</h2></div>
+                ${C.columns({ data: c.funnel.map(f => ({ label: `M${f.id}`, value: f.avgScore || 0, tip: `${f.id}. ${f.title}: ${f.avgScore == null ? 'no answers yet' : `${f.avgScore} of 3 right on average`}` })), max: 3, color: PMCharts.SERIES[2], height: 140, label: 'Average check score per module, out of 3', integer: false })}
+                <p class="muted small" style="margin: 0.6rem 0 1.2rem;">Out of 3 questions. Low bars point to lessons that need clearer explanations.</p>
+                <div class="chart-head"><h2>Modules finished per learner</h2></div>
+                ${C.columns({ data: c.distribution.map((n, i) => ({ label: String(i), value: n, tip: `${n} learner${n === 1 ? '' : 's'} finished ${i} module${i === 1 ? '' : 's'}` })), height: 120, label: 'Learners by number of modules finished' })}
+            </section>
+        </div>
+        <section class="card dash-full">
+            <div class="chart-head"><h2>Learners</h2>
+                <form class="inline-form" id="lsearch"><div class="field" style="flex: 0 1 260px;"><label for="lq" class="sr-only">Search learners</label><input class="input" id="lq" value="${esc(state.lq)}" placeholder="Search name or email"></div></form></div>
+            <div class="table-wrap"><table class="tbl"><thead><tr><th>Learner</th><th style="min-width: 190px;">Progress</th><th>Modules</th><th>Now on</th><th>Avg score</th><th>Last activity</th></tr></thead><tbody>
+            ${learners.map(l => `<tr><td><span style="display: inline-flex; gap: 0.5rem; align-items: center;">${A.avatarHtml(l, 28)}<button class="linklike" data-user="${l.id}"><strong>${esc(l.name)}</strong></button></span><br><span class="muted small">${esc(l.email)}</span></td>
+                <td>${C.progress(l.percent, { label: `Progress of ${l.name}` })}<span class="muted small">${l.steps} of 24 steps</span></td>
+                <td>${l.modulesDone}/8</td><td class="small">${l.current ? `${l.current}. ${esc(c.modules.find(m => m.id === l.current).title)}` : '<span class="pill done">Finished 🎉</span>'}</td>
+                <td>${l.avgScore == null ? '<span class="muted">—</span>' : `${l.avgScore}/3`}</td><td class="small">${l.updatedAt ? new Date(l.updatedAt).toLocaleDateString(undefined, { dateStyle: 'medium' }) : '—'}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No learners yet.</td></tr>'}
+            </tbody></table></div>
+            <p class="muted small" style="margin-top: 0.5rem;">The ${c.learners.length} most recently active learners.</p>
+        </section>`;
+}
+document.addEventListener('click', e => {
+    const m = e.target.closest('[data-metric]');
+    if (m && courseData) { state.metric = m.dataset.metric; document.getElementById('list').innerHTML = courseTab(courseData); return; }
+    if (e.target.closest('[data-funnel-table]') && courseData) { state.funnelTable = !state.funnelTable; document.getElementById('list').innerHTML = courseTab(courseData); }
+});
+document.addEventListener('input', e => {
+    if (e.target.id !== 'lq' || !courseData) return;
+    state.lq = e.target.value;
+    const pos = e.target.selectionStart;
+    document.getElementById('list').innerHTML = courseTab(courseData);
+    const again = document.getElementById('lq'); again.focus(); again.setSelectionRange(pos, pos);
+});
+document.addEventListener('submit', e => { if (e.target.id === 'lsearch') e.preventDefault(); });
 
 async function boot() {
     const main = document.getElementById('main');
@@ -86,7 +151,7 @@ async function boot() {
             </section>
             <section class="card span">
                 <div class="company-tabs" role="tablist">
-                    ${['users', 'companies', 'projects', 'emails', 'audit'].map(t => `<button type="button" class="btn btn-ghost btn-sm" data-tab="${t}" aria-pressed="${state.tab === t}">${{ users: '👥 Users', companies: '🏢 Companies', projects: '📁 Projects', emails: '✉️ Emails', audit: '🧾 Activity log' }[t]}</button>`).join('')}
+                    ${['users', 'course', 'companies', 'projects', 'emails', 'audit'].map(t => `<button type="button" class="btn btn-ghost btn-sm" data-tab="${t}" aria-pressed="${state.tab === t}">${{ users: '👥 Users', course: '📈 Course engagement', companies: '🏢 Companies', projects: '📁 Projects', emails: '✉️ Emails', audit: '🧾 Activity log' }[t]}</button>`).join('')}
                 </div>
                 <div id="list"></div>
             </section>
@@ -107,7 +172,7 @@ async function loadList() {
                 <div class="table-wrap"><table class="tbl"><thead><tr><th>User</th><th>Type</th><th>Course</th><th>Projects</th><th>Companies</th><th>Joined</th><th>Last active</th><th>Access</th></tr></thead><tbody>
                 ${r.users.map(u => `<tr><td><span style="display: inline-flex; gap: 0.5rem; align-items: center; vertical-align: middle;">${A.avatarHtml(u, 30)}<button class="linklike" data-user="${u.id}"><strong>${esc(u.name)}</strong></button></span>${u.superAdmin ? ' <span class="pill doing">Main admin</span>' : u.platformRole === 'admin' ? ' <span class="pill doing">Admin</span>' : ''}${u.emailVerified ? '' : ' <span class="pill">Unconfirmed</span>'}${u.disabled ? ' <span class="pill review">Disabled</span>' : ''}<br><span class="muted small">${esc(u.email)}</span></td>
                     <td>${u.accountType === 'company' ? '🏢 Company' : '👤 Personal'}</td>
-                    <td>${u.courseModulesDone == null ? '<span class="muted">—</span>' : `${u.courseModulesDone}/8`}</td>
+                    <td>${u.coursePercent == null ? '<span class="muted small">Not started</span>' : `${PMCharts.progress(u.coursePercent, { label: `Course progress of ${u.name}` })}<span class="muted small">${u.courseModulesDone}/8 modules</span>`}</td>
                     <td>${u.projects}</td><td>${u.companies}</td><td>${when(u.createdAt)}</td><td>${when(u.lastActiveAt)}</td>
                     <td>${u.id === me.id ? '<span class="muted small">You</span>' : `<button class="btn btn-ghost btn-sm" data-disable="${u.id}" data-v="${!u.disabled}">${u.disabled ? 'Enable' : 'Disable'}</button>`}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">No users found.</td></tr>'}
                 </tbody></table></div>${pager(r)}`;
@@ -119,9 +184,13 @@ async function loadList() {
         } else if (state.tab === 'projects') {
             const r = await A.api('GET', `/admin/projects?page=${state.page}`);
             el.innerHTML = `<p class="muted small" style="margin-bottom: 0.5rem;">Names and numbers only; project contents stay private to their teams.</p>
-                <div class="table-wrap"><table class="tbl"><thead><tr><th>Project</th><th>Company</th><th>Owner</th><th>People with access</th><th>Created</th><th>Updated</th></tr></thead><tbody>
-                ${r.projects.map(p => `<tr><td><strong>${esc(p.name)}</strong></td><td>${p.company ? esc(p.company) : '<span class="muted">Personal</span>'}</td><td>${esc(p.owner)}</td><td>${p.people}</td><td>${when(p.createdAt)}</td><td>${when(p.updatedAt)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No projects yet.</td></tr>'}
+                <div class="table-wrap"><table class="tbl"><thead><tr><th>Project</th><th>Company</th><th>Owner</th><th>People with access</th><th>Storage</th><th>Created</th><th>Updated</th></tr></thead><tbody>
+                ${r.projects.map(p => `<tr><td><strong>${esc(p.name)}</strong></td><td>${p.company ? esc(p.company) : '<span class="muted">Personal</span>'}</td><td>${esc(p.owner)}</td><td>${p.people}</td><td class="small">${PMCharts.bytes(p.bytes)}<span class="muted"> · ${p.files} file${p.files === 1 ? '' : 's'}</span></td><td>${when(p.createdAt)}</td><td>${when(p.updatedAt)}</td></tr>`).join('') || '<tr><td colspan="7" class="muted">No projects yet.</td></tr>'}
                 </tbody></table></div>${pager(r)}`;
+        } else if (state.tab === 'course') {
+            const c = await A.api('GET', '/admin/course');
+            courseData = c;
+            el.innerHTML = courseTab(c);
         } else if (state.tab === 'emails') {
             const r = await A.api('GET', `/admin/emails?page=${state.page}`);
             const KIND = { inviteProject: 'Project invitation', inviteCompany: 'Company invitation', addedProject: 'Added to project', addedCompany: 'Added to company', verify: 'Confirm email', reset: 'Reset password' };

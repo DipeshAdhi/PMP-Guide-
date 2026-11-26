@@ -61,14 +61,22 @@ function collection() {
 }
 
 export async function connectMemory() {
-    const names = ['users', 'sessions', 'companies', 'companyMembers', 'projects', 'projectMembers', 'course', 'audit', 'emails', 'tokens', 'avatars', 'comments', 'reminders'];
+    const names = ['users', 'sessions', 'companies', 'companyMembers', 'projects', 'projectMembers', 'course', 'audit', 'emails', 'tokens', 'avatars', 'comments', 'reminders', 'courseEvents', 'integrations'];
     const cols = Object.fromEntries(names.map(n => [n, collection()]));
     const blobs = new Map();
     const files = {
         put: async (id, buffer, metadata) => { blobs.set(id, { buffer: Buffer.from(buffer), meta: metadata, length: buffer.length }); },
         get: async id => blobs.get(id) || null,
         remove: async id => { blobs.delete(id); },
-        totalForProject: async projectId => [...blobs.values()].filter(b => b.meta.projectId === projectId).reduce((n, b) => n + b.length, 0)
+        totalForProject: async projectId => [...blobs.values()].filter(b => b.meta.projectId === projectId).reduce((n, b) => n + b.length, 0),
+        async usage(projectIds, by = 'projectId') {
+            const map = new Map();
+            [...blobs.values()].filter(b => projectIds.includes(b.meta.projectId)).forEach(b => {
+                const k = b.meta[by], cur = map.get(k) || { key: k, bytes: 0, files: 0 };
+                cur.bytes += b.length; cur.files += 1; map.set(k, cur);
+            });
+            return [...map.values()];
+        }
     };
     return { cols, files, close: async () => {}, ping: async () => ({ ok: 1 }) };
 }

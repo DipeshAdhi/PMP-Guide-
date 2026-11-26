@@ -5,6 +5,7 @@ import { requireCompany, COMPANY_ROLES } from '../permissions.js';
 import { EMAIL, cleanEmail, cleanText, bad, HttpError, rateLimit } from '../security.js';
 import { newId } from '../db/repo.js';
 import { notifyMember, accountReady } from '../invites.js';
+import { summarize, MODULES } from '../course-info.js';
 
 const now = () => new Date().toISOString();
 
@@ -62,6 +63,40 @@ export function companyRoutes(repo, mailer) {
                 const work = (p.doc.items || []).filter(it => it.kind !== 'group');
                 return { id: p.id, name: p.name, owner: owners[i]?.name || '', people: await repo.projectMembers.count(p.id), total: work.length, done: work.filter(it => it.status === 'done').length, updatedAt: p.updatedAt };
             }))
+        });
+    });
+
+    // Company dashboard: storage by project and person, seats, staff course progress (owners/admins only)
+    r.get('/:id/dashboard', async (req, res) => {
+        const { company } = await requireCompany(repo, req.user, req.params.id, 'admin');
+        const [ms, projects] = await Promise.all([repo.companyMembers.forCompany(company.id), repo.projects.forCompanies([company.id])]);
+        const ids = projects.map(p => p.id);
+        const [byProject, byUploader] = await Promise.all([repo.files.usage(ids), repo.files.usage(ids, 'uploadedBy')]);
+        const users = await Promise.all(ms.map(m => m.userId ? repo.users.byId(m.userId) : null));
+        const uploaders = await Promise.all(byUploader.map(u => repo.users.byId(u.key)));
+        const courses = await repo.course.forUsers(ms.map(m => m.userId).filter(Boolean));
+        const since30 = new Date(Date.now() - 30 * 864e5).toISOString();
+        const events = await repo.courseEvents.since(since30, ms.map(m => m.userId).filter(Boolean));
+        res.json({
+            company: { id: company.id, name: company.name },
+            seats: { active: ms.filter(m => m.status === 'active').length, pending: ms.filter(m => m.status === 'pending').length },
+            projects: projects.map(p => {
+                const u = byProject.find(x => x.key === p.id) || { bytes: 0, files: 0 };
+                const work = (p.doc.items || []).filter(i => i.kind !== 'group');
+                return { id: p.id, name: p.name, bytes: u.bytes, files: u.files, total: work.length, done: work.filter(i => i.status === 'done').length, updatedAt: p.updatedAt };
+            }).sort((a, b) => b.bytes - a.bytes),
+            storage: {
+                bytes: byProject.reduce((n, u) => n + u.bytes, 0), files: byProject.reduce((n, u) => n + u.files, 0),
+                byPerson: byUploader.map((u, i) => ({ name: uploaders[i]?.name || 'Former member', email: uploaders[i]?.email || '', bytes: u.bytes, files: u.files })).sort((a, b) => b.bytes - a.bytes)
+            },
+            modules: MODULES,
+            // Course progress of staff with an account
+            course: ms.filter(m => m.userId).map((m, i) => {
+                const u = users[ms.indexOf(m)];
+                const s = summarize(courses.find(c => c.id === m.userId));
+                return { name: u?.name || m.email, email: m.email, avatarUrl: avatarUrl(u), role: m.role, ...s,
+                    stepsLast30: events.filter(e => e.userId === m.userId).length };
+            }).sort((a, b) => b.percent - a.percent || a.name.localeCompare(b.name))
         });
     });
 

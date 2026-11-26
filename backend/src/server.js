@@ -14,9 +14,12 @@ import { projectRoutes } from './routes/projects.js';
 import { courseRoutes } from './routes/course.js';
 import { adminRoutes } from './routes/admin.js';
 import { userRoutes } from './routes/users.js';
+import { meRoutes } from './routes/me.js';
 import { googleRoutes, googleEnabled } from './routes/google.js';
 import { projectExtraRoutes } from './routes/project-extras.js';
 import { createReminders } from './reminders.js';
+import { createIntegrations } from './integrations.js';
+import { integrationRoutes } from './routes/integrations.js';
 
 const SITE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -26,6 +29,7 @@ export function createApp(db, options = {}) {
     const app = express();
     app.locals.mailer = mailer;
     app.locals.reminders = createReminders(repo, mailer);
+    const integrations = app.locals.integrations = createIntegrations(repo, { fetchImpl: options.fetch || fetch });
     app.disable('x-powered-by');
     app.set('trust proxy', config.trustProxy);
 
@@ -36,7 +40,8 @@ export function createApp(db, options = {}) {
 
     // ─── API ───
     const api = express.Router();
-    api.use(express.json({ limit: config.maxBody }));
+    // The GitHub webhook needs the exact bytes to check its signature
+    api.use(express.json({ limit: config.maxBody, verify: (req, res, buf) => { if (req.originalUrl.startsWith('/api/integrations/github/')) req.rawBody = buf; } }));
     api.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
     api.use(sameOriginWrites);
     api.use(loadUser(repo));
@@ -49,9 +54,11 @@ export function createApp(db, options = {}) {
     api.use('/auth/google', googleRoutes(repo, { fetchImpl: options.fetch }));
     api.use('/auth', authRoutes(repo, mailer));
     api.use('/companies', companyRoutes(repo, mailer));
-    api.use('/projects/:id', projectExtraRoutes(repo, mailer));
-    api.use('/projects', projectRoutes(repo, mailer));
+    api.use('/integrations', integrationRoutes(repo, integrations));
+    api.use('/projects/:id', projectExtraRoutes(repo, mailer, integrations));
+    api.use('/projects', projectRoutes(repo, mailer, integrations));
     api.use('/me/course', courseRoutes(repo));
+    api.use('/me', meRoutes(repo));
     api.use('/admin', adminRoutes(repo));
     api.use('/users', userRoutes(repo));
     api.use((req, res) => res.status(404).json({ error: 'not_found', message: 'No such API endpoint.' }));

@@ -2,6 +2,7 @@
 import { Router } from 'express';
 import { requireUser } from '../auth.js';
 import { bad } from '../security.js';
+import { diffEvents } from '../course-info.js';
 
 const MODULES = [1, 2, 3, 4, 5, 6, 7, 8];
 
@@ -31,7 +32,11 @@ export function courseRoutes(repo) {
     r.put('/', async (req, res) => {
         const data = cleanProgress(req.body.data);
         const done = modulesDone(data);
+        const before = await repo.course.get(req.user.id);
         await repo.course.save(req.user.id, data, done);
+        // Engagement: one event for each step completed since the last save
+        const events = diffEvents(before?.data, data);
+        if (events.length) await repo.courseEvents.add(req.user.id, events);
         res.json({ data, modulesDone: done });
     });
 

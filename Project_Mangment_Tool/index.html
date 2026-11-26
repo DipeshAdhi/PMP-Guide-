@@ -21,7 +21,7 @@
         <div class="page-head">
             <div>
                 <h1>Your projects</h1>
-                <p class="muted">Create a project, choose how you'll run it, then plan, assign, and track the work.</p>
+                <p class="muted" id="listSub">Create a project, choose how you'll run it, then plan, assign, and track the work.</p>
             </div>
             <div class="toolbar">
                 <label class="btn btn-ghost" for="importFile">Import</label>
@@ -29,8 +29,13 @@
                 <a class="btn btn-primary" href="#new">＋ New project</a>
             </div>
         </div>
+        <div class="pf-tabs" role="tablist" aria-label="Projects or dashboard">
+            <a role="tab" href="#" id="tabList" aria-selected="true">📁 Projects</a>
+            <a role="tab" href="#dashboard" id="tabDash" aria-selected="false">📊 Dashboard (all projects)</a>
+        </div>
         <div id="uploadNote"></div>
         <div id="projects"></div>
+        <div id="dashboard" hidden></div>
         <p class="muted small" style="margin-top: 1.5rem;" id="storageNote">Projects are saved in this browser. Use Settings → Export in a project to back it up or move it to another device.</p>
     </main>
 
@@ -55,6 +60,7 @@
 <script src="js/methods.js"></script>
 <script src="js/templates.js"></script>
 <script src="js/ui.js"></script>
+<script src="js/portfolio.js"></script>
 <script>
 const { esc, toast } = PMT.ui;
 
@@ -245,10 +251,16 @@ document.getElementById('backBtn').addEventListener('click', () => {
 
 // ─── Routing between list and wizard ───
 function route() {
-    const wizard = location.hash === '#new';
+    const wizard = location.hash === '#new', dash = location.hash === '#dashboard';
     document.getElementById('listView').hidden = wizard;
     document.getElementById('wizardView').hidden = !wizard;
-    if (wizard) { step = 0; renderStep(); } else renderList();
+    document.getElementById('projects').hidden = dash;
+    document.getElementById('dashboard').hidden = !dash;
+    document.getElementById('tabList').setAttribute('aria-selected', String(!dash));
+    document.getElementById('tabDash').setAttribute('aria-selected', String(dash));
+    document.querySelector('#listView h1').textContent = dash ? 'Dashboard' : 'Your projects';
+    document.getElementById('listSub').textContent = dash ? 'Every project at a glance: health, what is overdue, who is overloaded, and hours logged.' : 'Create a project, choose how you\'ll run it, then plan, assign, and track the work.';
+    if (wizard) { step = 0; renderStep(); } else if (dash) PMT.renderPortfolio(document.getElementById('dashboard')); else renderList();
 }
 window.addEventListener('hashchange', route);
 PMT.ready.then(() => {

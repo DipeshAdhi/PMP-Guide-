@@ -24,6 +24,7 @@
 
 <script src="../assets/js/account.js"></script>
 <script src="../Project_Mangment_Tool/js/ui.js"></script>
+<script src="charts.js"></script>
 <script>
 const A = window.PMAccount;
 const { esc, toast } = PMT.ui;
@@ -48,13 +49,16 @@ async function load() {
     me = m.user;
     meData = m;
     chip(me);
-    const [cs, ps, course] = await Promise.all([A.api('GET', '/companies'), A.api('GET', '/projects'), A.api('GET', '/me/course')]);
+    const [cs, ps, course, usage] = await Promise.all([A.api('GET', '/companies'), A.api('GET', '/projects'), A.api('GET', '/me/course'), A.api('GET', '/me/usage').catch(() => null)]);
     companies = cs.companies;
-    render(ps.projects, course);
+    render(ps.projects, course, usage);
 }
 
-function render(projects, course) {
+function render(projects, course, usage) {
     const done = course.modulesDone || 0;
+    const d = course.data || { read: {}, tried: {}, check: {} };
+    const steps = [1, 2, 3, 4, 5, 6, 7, 8].reduce((n, id) => n + (d.read[id] ? 1 : 0) + (d.tried[id] ? 1 : 0) + ((d.check[id] || 0) >= 2 ? 1 : 0), 0);
+    const pct = Math.round(steps / 24 * 100);
     document.getElementById('main').innerHTML = `
         <div class="page-head"><div><h1>Hello, ${esc(me.name.split(' ')[0])}</h1>
             <p class="muted">${me.accountType === 'company' ? 'Company account' : 'Personal account'} · ${esc(me.email)} · joined ${new Date(me.createdAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}</p></div></div>
@@ -62,8 +66,8 @@ function render(projects, course) {
         <div class="acct-grid">
             <section class="card">
                 <h2>📘 Course</h2>
-                <div class="bar" aria-label="${done} of 8 modules"><div style="width:${done / 8 * 100}%"></div></div>
-                <p class="small" style="margin: 0.5rem 0 0.8rem;">${done} of 8 modules complete. Progress is saved to your account, so it follows you to any device.</p>
+                ${PMCharts.progress(pct, { label: 'Your course progress' })}
+                <p class="small" style="margin: 0.5rem 0 0.8rem;">${done} of 8 modules complete (${steps} of 24 steps). Progress is saved to your account, so it follows you to any device.${companies.length ? ` <span class="muted">Admins of your compan${companies.length > 1 ? 'ies' : 'y'} can see your course progress.</span>` : ''}</p>
                 <a class="btn btn-ghost btn-sm" href="../learn/index.html">${done ? 'Continue the course' : 'Start the course'} →</a>
             </section>
             <section class="card">
@@ -72,6 +76,13 @@ function render(projects, course) {
                     : '<p class="muted small">No projects yet.</p>'}
                 <p style="margin-top: 0.7rem;"><a class="btn btn-ghost btn-sm" href="../Project_Mangment_Tool/index.html">All projects →</a></p>
             </section>
+
+            ${usage ? `<section class="card span">
+                <h2>💾 My storage</h2>
+                <p class="muted small" style="margin-bottom: 0.6rem;">Files attached in personal projects you own: <strong>${PMCharts.bytes(usage.totalBytes)}</strong> in ${usage.totalFiles} file${usage.totalFiles === 1 ? '' : 's'}. Company projects count toward the company.</p>
+                ${usage.projects.length ? usage.projects.sort((a, b) => b.bytes - a.bytes).map(p => `<div class="store-row"><div class="store-name"><span><a href="../Project_Mangment_Tool/project.html?id=${encodeURIComponent(p.id)}"><strong>${esc(p.name)}</strong></a> <span class="muted small">${p.files} file${p.files === 1 ? '' : 's'} · ${p.people} ${p.people === 1 ? 'person' : 'people'}</span></span>
+                    <div class="pc-prog-bar"><i style="width:${usage.totalBytes ? p.bytes / Math.max(...usage.projects.map(x => x.bytes)) * 100 : 0}%"></i></div></div><b>${PMCharts.bytes(p.bytes)}</b></div>`).join('') : '<p class="muted small">You don\'t own any personal projects yet.</p>'}
+            </section>` : ''}
 
             <section class="card span">
                 <h2>🏢 Companies</h2>

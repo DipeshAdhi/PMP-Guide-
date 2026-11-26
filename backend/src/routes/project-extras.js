@@ -13,7 +13,7 @@ export const MAX_PROJECT_FILES = 200 * 1024 * 1024; // 200 MB per project
 const INLINE = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
 const safeName = n => String(n || 'file').replace(/[\r\n"\\/]/g, '_').slice(0, 180) || 'file';
 
-export function projectExtraRoutes(repo, mailer) {
+export function projectExtraRoutes(repo, mailer, integrations) {
     const r = Router({ mergeParams: true });
     r.use(requireUser);
     const commentLimit = rateLimit({ windowMs: 60e3, max: 30, key: req => `c|${req.user.id}` });
@@ -79,6 +79,7 @@ export function projectExtraRoutes(repo, mailer) {
         // Assignees (everyone Responsible) hear about comments on their task
         if (item) for (const e of assigneeEmails(doc, item)) if (!notified.has(e)) { notified.add(e); mailer.send('comment', e, vars, req.user.id).catch(() => {}); }
         res.status(201).json({ comment: (await shape([c], req.user.id, can(access, 'manageAccess')))[0] });
+        integrations?.onComment(access.project, item, req.user, text).catch(() => {});
     });
 
     r.patch('/comments/:cid', async (req, res) => {

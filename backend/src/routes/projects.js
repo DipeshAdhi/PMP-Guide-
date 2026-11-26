@@ -27,7 +27,7 @@ function summary(p, role, companies) {
     };
 }
 
-export function projectRoutes(repo, mailer) {
+export function projectRoutes(repo, mailer, integrations) {
     const r = Router();
     r.use(requireUser);
     const inviteLimit = rateLimit({ windowMs: 60 * 60e3, max: 60, key: req => `invite|${req.user.id}` });
@@ -117,6 +117,8 @@ export function projectRoutes(repo, mailer) {
             return res.status(409).json({ error: 'conflict', message: `${who} changed this project after you opened it. Reload to get the latest version.`, version: current?.version });
         }
         res.json({ version: current.version, updatedAt: current.updatedAt });
+        // Slack / Teams: tell the channel what changed (after answering, never blocks the save)
+        integrations?.onSave(before, doc, req.user, req.params.id).catch(() => {});
     });
 
     r.delete('/:id', async (req, res) => {
@@ -124,6 +126,24 @@ export function projectRoutes(repo, mailer) {
         await repo.projects.softDelete(req.params.id, req.user.id);
         await repo.audit.add(req.user.id, 'project.delete', req.params.id);
         res.json({ ok: true });
+    });
+
+    // Storage and size of one project (owner and managers)
+    r.get('/:id/usage', async (req, res) => {
+        const { project } = await requireProject(repo, req.user, req.params.id, 'manageAccess');
+        const [byUploader, people, comments] = await Promise.all([
+            repo.files.usage([project.id], 'uploadedBy'), repo.projectMembers.forProject(project.id), repo.comments.countsFor(project.id)
+        ]);
+        const users = await Promise.all(byUploader.map(u => repo.users.byId(u.key)));
+        const work = (project.doc.items || []).filter(i => i.kind !== 'group');
+        res.json({
+            storage: { bytes: byUploader.reduce((n, u) => n + u.bytes, 0), files: byUploader.reduce((n, u) => n + u.files, 0),
+                byPerson: byUploader.map((u, i) => ({ name: users[i]?.name || 'Former member', bytes: u.bytes, files: u.files })).sort((a, b) => b.bytes - a.bytes) },
+            people: { active: people.filter(p => p.status === 'active').length, pending: people.filter(p => p.status === 'pending').length },
+            work: { total: work.length, done: work.filter(i => i.status === 'done').length },
+            comments: Object.values(comments.counts).reduce((n, v) => n + v, 0),
+            company: !!project.companyId
+        });
     });
 
     // ─── Who has access ───

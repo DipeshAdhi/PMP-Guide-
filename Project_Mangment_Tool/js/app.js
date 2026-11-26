@@ -48,7 +48,16 @@
         const list = A.plannedIterations();
         return list.find(i => i.id === A.state.planIterId) || list[0] || null;
     };
-    A.refreshFeatures = () => { A.F = PMT.features(A.P.method, A.P.settings.tools || {}); };
+    // Pages the project manager hid from the sidebar (Settings → Sidebar); their data is kept
+    A.ALWAYS_SHOWN = ['overview', 'work', 'settings'];
+    A.refreshFeatures = () => {
+        A.F = PMT.features(A.P.method, A.P.settings.tools || {});
+        const hidden = A.P.settings.hiddenViews || [];
+        A.F.allViews = A.F.views;
+        A.F.views = A.F.views.filter(v => A.views[v] && (A.ALWAYS_SHOWN.includes(v) || !hidden.includes(v)));
+        A.F.allViews = A.F.allViews.filter(v => A.views[v]);
+    };
+    A.hooks = [];   // run after every render (e.g. the running-timer chip)
     // When a tool is switched on, give existing items the fields it needs
     A.fillForFeatures = () => {
         const P = A.P, F = A.F;
@@ -157,7 +166,13 @@
     };
 
     // ─── Shell ───
-    const ICONS = { srs: '📐', resources: '📌', overview: '🏠', work: '📋', board: '🗂️', calendar: '📅', iterations: '🔁', timeline: '🗓️', schedule: '📊', milestones: '🏁', team: '👥', changes: '📝', risks: '⚠️', settings: '⚙️' };
+    // Sidebar sections, so a long list of pages stays readable
+    A.NAV_SECTIONS = [
+        ['Plan', ['overview', 'srs', 'work', 'milestones', 'iterations', 'timeline', 'changes', 'risks']],
+        ['Views', ['sheet', 'board', 'calendar', 'schedule']],
+        ['Team & files', ['team', 'org', 'time', 'files', 'resources']]
+    ];
+    const ICONS = A.ICONS = { time: '⏱', sheet: '🧾', files: '📁', org: '🧭', srs: '📐', resources: '📌', overview: '🏠', work: '📋', board: '🗂️', calendar: '📅', iterations: '🔁', timeline: '🗓️', schedule: '📊', milestones: '🏁', team: '👥', changes: '📝', risks: '⚠️', settings: '⚙️' };
     A.viewLabel = key => key === 'work' ? A.F.workLabel : key === 'iterations' ? `${A.F.iterName}s` : PMT.VIEW_LABELS[key];
 
     function renderShell() {
@@ -171,28 +186,94 @@
         document.getElementById('sidebar').innerHTML = `
             <div class="brand-row"><a class="brand" href="index.html">PM Ready<span>Project Tool</span></a></div>
             <div class="proj"><strong>${esc(P.name)}</strong><span class="method">${PMT.methodIcon(P.method)} ${esc(PMT.methodName(P.method))}</span>${A.meta ? `<span class="method" title="${esc(PMT.ROLE_HELP[A.meta.role])}">${A.meta.companyName ? `🏢 ${esc(A.meta.companyName)} · ` : ''}Your access: ${PMT.ROLE_LABELS[A.meta.role]}</span>` : ''}</div>
-            <nav aria-label="Project">${F.views.map(v => `<a href="#${v}" ${A.view === v ? 'aria-current="page"' : ''}><span aria-hidden="true">${ICONS[v]}</span>${esc(A.viewLabel(v))}${counts[v] ? `<span class="count">${counts[v]}</span>` : ''}</a>`).join('')}</nav>
+            <nav aria-label="Project">${navHtml(counts)}</nav>
             <div class="foot">${PMT.cloud ? PMT.userMenuHtml() : ''}<a href="index.html">← All projects</a><a href="../index.html">PM Ready home</a></div>`;
     }
+
+    function navHtml(counts) {
+        const F = A.F, placed = new Set();
+        const link = v => `<a href="#${v}" ${A.view === v ? 'aria-current="page"' : ''}><span aria-hidden="true">${ICONS[v]}</span>${esc(A.viewLabel(v))}${counts[v] ? `<span class="count">${counts[v]}</span>` : ''}</a>`;
+        const secs = A.NAV_SECTIONS.map(([title, keys]) => {
+            const list = keys.filter(v => F.views.includes(v));
+            list.forEach(v => placed.add(v));
+            return list.length ? `<div class="nav-sec"><span class="nav-h">${esc(title)}</span>${list.map(link).join('')}</div>` : '';
+        }).join('');
+        const rest = F.views.filter(v => !placed.has(v) && v !== 'settings');
+        const hiddenN = F.allViews.length - F.views.length;
+        return `${secs}${rest.length ? `<div class="nav-sec">${rest.map(link).join('')}</div>` : ''}
+            <div class="nav-sec">${link('settings')}${A.readOnly ? '' : `<button type="button" class="nav-custom" data-act="customiseSidebar">✎ Customise sidebar${hiddenN ? ` <span class="muted">(${hiddenN} hidden)</span>` : ''}</button>`}</div>`;
+    }
+    A.action('customiseSidebar', () => {
+        A.state.scrollTo = 'sidebarCard';
+        if (A.view === 'settings') { document.getElementById('sidebarCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); A.state.scrollTo = null; }
+        else location.hash = '#settings';
+    });
 
     function render() {
         if (!A.F.views.includes(A.view)) A.view = 'overview';
         renderShell();
+        renderSwitcher();
         const def = A.views[A.view];
         const out = def.render();
         document.getElementById('viewTitle').textContent = A.viewLabel(A.view);
         document.getElementById('viewSub').textContent = out.sub || '';
         document.getElementById('view').innerHTML = out.html;
         if (def.mount) def.mount(document.getElementById('view'));
+        A.hooks.forEach(h => h());
     }
     A.render = render;
 
+    // ─── View switcher: the same work shown as a sheet, list, board, calendar, Gantt… ───
+    const SAME_DATA = ['sheet', 'work', 'board', 'calendar', 'schedule', 'timeline'];
+    function renderSwitcher() {
+        let el = document.getElementById('vswitch');
+        const list = SAME_DATA.filter(v => A.F.views.includes(v));
+        if (!el) {
+            el = document.createElement('nav');
+            el.id = 'vswitch';
+            el.className = 'vswitch';
+            el.setAttribute('aria-label', 'Switch view');
+            document.querySelector('.topbar .spacer')?.before(el);
+        }
+        el.hidden = !list.includes(A.view);
+        el.innerHTML = list.map(v => `<a href="#${v}" ${A.view === v ? 'aria-current="page"' : ''}>${A.view === v ? '<span class="vs-ind" aria-hidden="true"></span>' : ''}<span class="vs-t"><span aria-hidden="true">${ICONS[v]}</span><span class="vs-l">${esc(A.viewLabel(v))}</span></span></a>`).join('');
+    }
+
+    // Each work item keeps a name across views, so it glides from a row to a card to a bar
+    const ITEM_SEL = '[data-vt], .kcard[data-id], tr.clickable[data-id], .jt-row[data-row-id]';
+    function nameItems(on) {
+        const view = document.getElementById('view'), seen = new Set();
+        view.querySelectorAll(ITEM_SEL).forEach(el => {
+            const id = el.dataset.vt || el.dataset.rowId || el.dataset.id;
+            const r = on && !seen.has(id) && seen.size < 120 ? el.getBoundingClientRect() : null;
+            const show = r && r.bottom > 0 && r.top < innerHeight && r.width > 0;
+            if (show) seen.add(id);
+            el.style.viewTransitionName = show ? `vt-${id.replace(/[^\w-]/g, '_')}` : '';
+        });
+    }
+    const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
     function route() {
         const v = location.hash.slice(1) || 'overview';
-        A.view = A.F.views.includes(v) ? v : 'overview';
-        render();
-        document.getElementById('view').focus({ preventScroll: true });
-        window.scrollTo(0, 0);
+        const from = A.view;
+        const to = A.F.views.includes(v) ? v : 'overview';
+        const go = () => {
+            A.view = to;
+            render();
+            window.scrollTo(0, 0);
+            document.getElementById('view').focus({ preventScroll: true });
+            if (morph) nameItems(true);
+        };
+        const morph = SAME_DATA.includes(from) && SAME_DATA.includes(to);
+        if (!document.startViewTransition || reduceMotion.matches || from === to || !document.getElementById('view').innerHTML) {
+            go();
+        } else {
+            const order = A.F.views;
+            document.documentElement.dataset.vtDir = order.indexOf(to) < order.indexOf(from) ? 'back' : 'fwd';
+            document.documentElement.dataset.vtKind = morph ? 'morph' : 'slide';
+            if (morph) nameItems(true);
+            const t = document.startViewTransition(go);
+            t.finished.finally(() => { nameItems(false); delete document.documentElement.dataset.vtKind; });
+        }
     }
 
     // ─── Event delegation ───

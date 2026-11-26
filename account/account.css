@@ -50,3 +50,45 @@
 .google-btn { display: flex; align-items: center; justify-content: center; gap: 0.6rem; margin-top: 1rem; font-weight: 600; }
 .or-line { display: flex; align-items: center; gap: 0.7rem; color: var(--muted); font-size: 0.78rem; margin: 1rem 0 0.2rem; }
 .or-line::before, .or-line::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+
+/* ─── Dashboard charts (account/charts.js) ─── */
+.pc-cols { position: relative; display: grid; grid-template-columns: 2.2rem 1fr; grid-template-rows: var(--h) auto; column-gap: 0.4rem; }
+.pc-grid { grid-column: 1 / 3; grid-row: 1; display: flex; flex-direction: column; justify-content: space-between; pointer-events: none; }
+.pc-grid > div { border-top: 1px solid #e1e0d9; position: relative; height: 0; }
+.pc-grid > div:last-child { border-top-color: #c3c2b7; }
+.pc-grid span { position: absolute; left: 0; top: -0.55rem; font-size: 0.68rem; color: #898781; font-variant-numeric: tabular-nums; background: var(--paper); padding-right: 0.2rem; }
+.pc-bars { grid-column: 2; grid-row: 1; display: flex; align-items: flex-end; gap: 2px; height: 100%; position: relative; z-index: 1; }
+.pc-col { flex: 1; height: 100%; display: flex; align-items: flex-end; cursor: default; border-radius: 4px 4px 0 0; }
+.pc-col:hover, .pc-col:focus-visible { background: rgba(11,11,11,0.04); outline: none; }
+.pc-col i { display: block; width: 100%; min-height: 0; border-radius: 4px 4px 0 0; }
+.pc-x { grid-column: 2; grid-row: 2; display: flex; gap: 2px; margin-top: 0.3rem; }
+.pc-x span { flex: 1; font-size: 0.66rem; color: #898781; text-align: center; white-space: nowrap; overflow: visible; }
+.pc-legend { display: flex; gap: 1rem; flex-wrap: wrap; font-size: 0.8rem; color: #52514e; margin-bottom: 0.6rem; }
+.pc-legend i { display: inline-block; width: 0.7rem; height: 0.7rem; border-radius: 3px; margin-right: 0.35rem; vertical-align: -1px; }
+.pc-funnel { display: grid; gap: 0.7rem; }
+.pc-frow { display: grid; grid-template-columns: minmax(150px, 34%) 1fr; gap: 0.8rem; align-items: center; }
+.pc-flabel { font-size: 0.82rem; color: var(--ink); }
+.pc-fbars { display: grid; gap: 2px; }
+.pc-fbar { display: flex; align-items: center; gap: 0.4rem; height: 10px; }
+.pc-fbar:focus-visible { outline: 2px solid #FFB700; outline-offset: 2px; }
+.pc-fbar i { display: block; height: 100%; border-radius: 0 4px 4px 0; min-width: 2px; }
+.pc-fbar span { font-size: 0.68rem; color: #52514e; font-variant-numeric: tabular-nums; }
+.pc-prog { display: flex; align-items: center; gap: 0.5rem; min-width: 140px; }
+.pc-prog-bar { flex: 1; height: 8px; background: #EEF0F2; border-radius: 6px; overflow: hidden; }
+.pc-prog-bar i { display: block; height: 100%; background: #2a78d6; border-radius: 6px; }
+.pc-prog span { font-size: 0.78rem; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; min-width: 2.6rem; text-align: right; }
+.pc-tip { position: fixed; z-index: 100; background: #1F2A37; color: #fff; font-size: 0.78rem; padding: 0.35rem 0.55rem; border-radius: 6px; pointer-events: none; max-width: 260px; box-shadow: 0 6px 18px rgba(0,0,0,0.2); }
+.dash-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.dash-grid > .card, .dash-full { min-width: 0; }
+.dash-full { margin-bottom: 1rem; }
+.chart-head { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 0.8rem; }
+.chart-head h2 { font-size: 1.05rem; margin: 0; }
+.store-row { display: grid; grid-template-columns: minmax(0, 1fr) 7rem; gap: 0.6rem; align-items: center; padding: 0.35rem 0; border-bottom: 1px solid var(--line-2); font-size: 0.86rem; }
+.store-row .pc-prog-bar i { background: #eb6834; }
+.store-row b { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.store-name { display: grid; gap: 0.2rem; min-width: 0; }
+.store-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) { .pc-frow { grid-template-columns: 1fr; gap: 0.3rem; } }
+/* Few bars: keep them slim and centred (labels follow the same layout) */
+.pc-bars, .pc-x { justify-content: space-evenly; }
+.pc-col, .pc-x span { max-width: 64px; }

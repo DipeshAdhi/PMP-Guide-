@@ -33,3 +33,6 @@ backend/.env
 **/.env
 **/.env.*
 !**/.env.example
+
+# Server database backups
+deploy/backups/

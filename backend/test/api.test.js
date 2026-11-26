@@ -56,6 +56,7 @@ function client() {
 
 // Stand-in for Google's servers: the profile it returns is set by each test
 let googleProfile = null;
+const hookPosts = [];
 async function fakeGoogle(url, opts = {}) {
     const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
     if (url === 'https://oauth2.googleapis.com/token') {
@@ -63,6 +64,8 @@ async function fakeGoogle(url, opts = {}) {
         return form.get('code') === 'good-code' && form.get('code_verifier') ? json({ access_token: 'at-123' }) : json({ error: 'invalid_grant' }, 400);
     }
     if (url === 'https://openidconnect.googleapis.com/v1/userinfo') return opts.headers?.Authorization === 'Bearer at-123' ? json(googleProfile) : json({}, 401);
+    // Slack / Teams webhooks: record what was posted
+    if (/^https:\/\/hooks\.slack\.com\/|webhook\.office\.com\//.test(url)) { hookPosts.push({ url, body: JSON.parse(opts.body) }); return new Response('ok'); }
     return new Response('', { status: 404 });
 }
 // Runs the Google sign-in like a browser: start → (Google) → callback. Returns the session cookie and where it landed.
@@ -460,6 +463,82 @@ test('sign in with Google: new account, invitations open, existing accounts link
     // A "next" pointing to another site is ignored
     googleProfile = { sub: 'g-1001', email: 'gina@gmail.test', email_verified: true, name: 'Gina Google' };
     assert.equal((await googleSignIn({ next: 'https://evil.example/' })).landed, '/Project_Mangment_Tool/index.html');
+});
+
+test('dashboards: course engagement, company storage and staff progress, project and personal usage', async () => {
+    // Ana (Acme admin) studies: each newly completed step becomes an engagement event
+    await ana('PUT', '/api/me/course', { data: { read: { 1: true }, tried: {}, check: {} } });
+    await ana('PUT', '/api/me/course', { data: { read: { 1: true, 2: true }, tried: { 1: true }, check: { 1: 3 } } });
+    const c = (await boss('GET', '/api/admin/course')).body;
+    assert.equal(c.modules.length, 8);
+    assert.ok(c.totals.learners >= 2);
+    assert.ok(c.totals.active7 >= 1);
+    assert.equal(c.daily.length, 30);
+    assert.ok(c.daily.at(-1).steps >= 4);                       // read 1, read 2, tried 1, passed 1
+    assert.ok(c.funnel[0].passed >= 2 && c.funnel[0].avgScore >= 2);
+    const anaRow = c.learners.find(l => l.email === 'ana@test.dev');
+    assert.deepEqual([anaRow.modulesDone, anaRow.steps, anaRow.percent, anaRow.current], [1, 4, 17, 2]);
+    assert.equal((await ana('GET', '/api/admin/course')).status, 403);
+    // Company dashboard: owners/admins only; includes staff course progress
+    assert.equal((await outsiderDashboard()).status, 404);
+    const d = (await ben('GET', `/api/companies/${companyId}/dashboard`)).body;
+    assert.equal(d.company.name, 'Acme Ltd');
+    assert.ok(d.seats.active >= 2);
+    assert.equal(d.course.find(x => x.email === 'ana@test.dev').steps, 4);
+    assert.ok(d.course.find(x => x.email === 'ana@test.dev').stepsLast30 >= 4);
+    assert.ok(Array.isArray(d.projects) && 'bytes' in d.storage);
+    // Project usage: managers and owners only
+    const proj = (await ben('GET', '/api/projects')).body.projects.find(p => p.companyId === companyId);
+    const u = (await ben('GET', `/api/projects/${proj.id}/usage`)).body;
+    assert.deepEqual(Object.keys(u.storage), ['bytes', 'files', 'byPerson']);
+    // Personal usage
+    const mine = (await ana('GET', '/api/me/usage')).body;
+    assert.ok(Array.isArray(mine.projects) && typeof mine.totalBytes === 'number');
+    assert.ok((await boss('GET', '/api/admin/projects')).body.projects.every(p => typeof p.bytes === 'number'));
+});
+const outsiderDashboard = async () => {
+    // Someone outside the company can't see its dashboard
+    const outsider = client();
+    await outsider('POST', '/api/auth/register', { name: 'Out', email: 'out@test.dev', password: 'password-7' });
+    return outsider('GET', `/api/companies/${companyId}/dashboard`);
+};
+
+test('integrations: Slack and Teams messages, GitHub links commits and closes tasks', async () => {
+    const { createHmac } = await import('node:crypto');
+    const d = { ...doc('Hooks', 'p_hooks1'), key: 'HK', items: [{ id: 'h1', kind: 'item', status: 'todo', number: 1, title: 'Login page' }, { id: 'h2', kind: 'item', status: 'todo', number: 2, title: 'Signup' }] };
+    assert.equal((await ana('POST', '/api/projects', { doc: d })).status, 201);
+    // Only managers see settings; bad addresses are refused
+    assert.equal((await anon('GET', '/api/integrations/p_hooks1')).status, 401);
+    assert.equal((await ana('PUT', '/api/integrations/p_hooks1', { slack: { url: 'https://evil.example/hook' } })).status, 400);
+    const set = await ana('PUT', '/api/integrations/p_hooks1', { slack: { url: 'https://hooks.slack.com/services/T1/B2/abc123' }, teams: { url: 'https://acme.webhook.office.com/webhookb2/xyz' }, github: { connect: true } });
+    assert.equal(set.status, 200);
+    assert.equal(set.body.slack.connected, true);
+    assert.equal(set.body.slack.hint, '…abc123');
+    assert.ok(!JSON.stringify(set.body).includes('services/T1'), 'full webhook address is never sent back');
+    const secret = set.body.github.secret;
+    assert.match(secret, /^[0-9a-f]{40}$/);
+    // Test message
+    assert.equal((await ana('POST', '/api/integrations/p_hooks1/test', { kind: 'slack' })).status, 200);
+    assert.match(hookPosts.at(-1).body.text, /connected to Hooks/);
+    // Finishing a task posts to both channels
+    hookPosts.length = 0;
+    const cur = await ana('GET', '/api/projects/p_hooks1');
+    const next = structuredClone(cur.body.doc); next.items[0].status = 'done';
+    assert.equal((await ana('PUT', '/api/projects/p_hooks1', { doc: next, version: cur.body.version })).status, 200);
+    await new Promise(r => setTimeout(r, 50));
+    assert.ok(hookPosts.some(p => p.url.includes('slack') && /finished 1 task/.test(p.body.text) && /HK-1 Login page/.test(p.body.text)));
+    assert.ok(hookPosts.some(p => p.url.includes('office') && p.body.attachments[0].contentType.includes('adaptive')));
+    // GitHub: wrong signature refused; a merged PR with "Fixes HK-2" links and closes it
+    const gh = (event, payload, sig) => fetch(`${base}/api/integrations/github/p_hooks1`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GitHub-Event': event, 'X-Hub-Signature-256': sig ?? `sha256=${createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex')}` }, body: JSON.stringify(payload) });
+    assert.equal((await gh('ping', { zen: 'hi' }, 'sha256=00')).status, 401);
+    assert.equal((await gh('ping', { zen: 'hi' })).status, 200);
+    const pr = { action: 'closed', pull_request: { number: 7, title: 'Signup form', body: 'Fixes HK-2', html_url: 'https://github.com/acme/app/pull/7', merged: true, state: 'closed', head: { ref: 'hk-2-signup' }, user: { login: 'ana' } } };
+    const r = await gh('pull_request', pr);
+    assert.deepEqual(await r.json(), { ok: true, linked: 1, closed: 1 });
+    const after = (await ana('GET', '/api/projects/p_hooks1')).body.doc.items.find(i => i.id === 'h2');
+    assert.equal(after.status, 'done');
+    assert.equal(after.dev[0].url, 'https://github.com/acme/app/pull/7');
+    assert.equal(after.dev[0].state, 'merged');
 });
 
 test('owner deletes; project disappears for everyone', async () => {

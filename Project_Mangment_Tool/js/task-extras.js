@@ -318,6 +318,7 @@
     const fmtSize = n => n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
     const fileUrl = (f, inline) => new URL(`api/projects/${encodeURIComponent(A.P.id)}/files/${encodeURIComponent(f.id)}${inline ? '?inline=1' : ''}`, PMAccount.ROOT).href;
     const fileIcon = t => /^image\//.test(t) ? '🖼' : /pdf/.test(t) ? '📕' : /sheet|excel|csv/.test(t) ? '📊' : /word|document/.test(t) ? '📄' : /zip|compressed/.test(t) ? '🗜' : '📎';
+    Object.assign(A, { fmtSize, fileUrl, fileIcon, uploadFile });
     async function uploadFile(it, file) {
         if (file.size > 10 * 1024 * 1024) throw new Error(`"${file.name}" is larger than 10 MB.`);
         const res = await fetch(new URL(`api/projects/${encodeURIComponent(A.P.id)}/files?itemId=${encodeURIComponent(it.id)}&name=${encodeURIComponent(file.name)}`, PMAccount.ROOT), {
@@ -340,9 +341,9 @@
             <input class="input ed-addsub" id="clNew" maxlength="200" placeholder="＋ Add a checklist item and press Enter" aria-label="New checklist item" autocomplete="off">
         </section>
         <section class="ed-sec" aria-labelledby="lnkH">
-            <div class="ed-sec-head"><h3 id="lnkH">🔗 Links &amp; resources</h3></div>
+            <div class="ed-sec-head"><h3 id="lnkH">🔗 Links &amp; resources</h3><span class="muted small">Google Drive, Docs, GitHub, Figma…</span></div>
             <ul class="ed-links" id="edLinks">${links.map(linkRow).join('')}</ul>
-            <div class="ed-linkadd"><input class="input" id="lnkUrl" type="url" placeholder="https://…" aria-label="Link address"><input class="input" id="lnkTitle" maxlength="120" placeholder="Title (optional)" aria-label="Link title"><button type="button" class="btn btn-ghost btn-sm" id="lnkAdd">Add link</button></div>
+            <div class="ed-linkadd"><input class="input" id="lnkUrl" type="url" placeholder="Paste a Google Drive, Docs, or GitHub link" aria-label="Link address"><input class="input" id="lnkTitle" maxlength="120" placeholder="Title (optional)" aria-label="Link title"><button type="button" class="btn btn-ghost btn-sm" id="lnkAdd">Add link</button></div>
         </section>
         <section class="ed-sec" aria-labelledby="fileH">
             <div class="ed-sec-head"><h3 id="fileH">📎 Attachments</h3>${PMT.cloud ? '<span class="muted small">Up to 10 MB each</span>' : ''}</div>
@@ -354,7 +355,22 @@
         ${A.commentsBox(it.id)}`;
     };
     const checkRow = c => `<li><button type="button" class="jt-tick ${c.done ? 'on' : ''}" data-cl="${c.id}" aria-pressed="${!!c.done}" aria-label="${c.done ? 'Mark not done' : 'Mark done'}: ${esc(c.text)}">✓</button><span class="ed-sub-t ${c.done ? 'done' : ''}">${esc(c.text)}</span><button type="button" class="icon-btn" data-cldel="${c.id}" aria-label="Remove ${esc(c.text)}">✕</button></li>`;
-    const linkRow = l => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">🔗 ${esc(l.title || l.url)}</a><span class="muted small">${esc(new URL(l.url).hostname)}</span><button type="button" class="icon-btn" data-lnkdel="${l.id}" aria-label="Remove link ${esc(l.title || l.url)}">✕</button></li>`;
+    // Recognise where a link points, so Drive, Docs, GitHub… links get the right icon and label
+    A.linkKind = url => {
+        let u; try { u = new URL(url); } catch (e) { return { icon: '🔗', label: 'Link' }; }
+        const h = u.hostname.replace(/^www\./, ''), p = u.pathname;
+        if (h === 'docs.google.com') return /^\/spreadsheets/.test(p) ? { icon: '📊', label: 'Google Sheets', type: 'sheet' } : /^\/presentation/.test(p) ? { icon: '📽', label: 'Google Slides', type: 'doc' } : /^\/forms/.test(p) ? { icon: '📝', label: 'Google Forms', type: 'doc' } : { icon: '📄', label: 'Google Docs', type: 'doc' };
+        if (h === 'drive.google.com') return { icon: '🟩', label: 'Google Drive' };
+        if (h === 'github.com') return { icon: '🐙', label: /\/pull\/\d+/.test(p) ? 'GitHub pull request' : /\/issues\/\d+/.test(p) ? 'GitHub issue' : /\/commit\//.test(p) ? 'GitHub commit' : 'GitHub' };
+        if (/(^|\.)figma\.com$/.test(h)) return { icon: '🎨', label: 'Figma' };
+        if (/sharepoint\.com$|onedrive\.live\.com$|1drv\.ms$/.test(h)) return { icon: '☁️', label: 'OneDrive / SharePoint' };
+        if (/(^|\.)dropbox\.com$/.test(h)) return { icon: '📦', label: 'Dropbox' };
+        if (/(^|\.)notion\.(so|site)$/.test(h)) return { icon: '📓', label: 'Notion' };
+        if (/teams\.microsoft\.com$/.test(h)) return { icon: '💬', label: 'Microsoft Teams' };
+        if (/slack\.com$/.test(h)) return { icon: '💬', label: 'Slack' };
+        return { icon: '🔗', label: h };
+    };
+    const linkRow = l => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${A.linkKind(l.url).icon} ${esc(l.title || l.url)}</a><span class="muted small">${esc(A.linkKind(l.url).label)}</span><button type="button" class="icon-btn" data-lnkdel="${l.id}" aria-label="Remove link ${esc(l.title || l.url)}">✕</button></li>`;
     const fileRow = f => `<li><a href="${fileUrl(f, /^image\/|pdf/.test(f.type))}" target="_blank" rel="noopener">${fileIcon(f.type)} ${esc(f.name)}</a><span class="muted small">${fmtSize(f.size)} · ${esc(f.by || '')}</span><a class="icon-btn" href="${fileUrl(f)}" download aria-label="Download ${esc(f.name)}">⬇</a><button type="button" class="icon-btn" data-fdel="${f.id}" aria-label="Delete ${esc(f.name)}">✕</button></li>`;
 
     A.wireExtras = it => {
