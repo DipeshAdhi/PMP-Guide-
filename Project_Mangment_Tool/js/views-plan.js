@@ -648,7 +648,7 @@
             const P = A.P, F = A.F;
             pendingMethod = null;
             return {
-                sub: 'Project details, tools, working rules, and methodology',
+                sub: 'Project details, pages and tools, integrations, and methodology',
                 html: `<div class="grid grid-2" style="align-items: start;">
                     <form class="card" data-form="settingsSave"><h3>Project details</h3>
                         <div class="field"><label for="sName">Name</label><input class="input" id="sName" name="name" required maxlength="80" value="${esc(P.name)}"></div>
@@ -669,11 +669,8 @@
                     <div class="card"><h3>Data</h3>
                         <p class="small muted" style="margin-bottom: 0.8rem;">${PMT.cloud ? 'This project is saved to your account on the server. Export a copy (.json) as a backup or to move it elsewhere.' : 'This project is saved in this browser only. Export it to back it up or open it on another device (Import on the projects page).'}</p>
                         <div class="toolbar"><button class="btn btn-ghost" data-act="exportProject">⬇ Export (.json)</button><button class="btn btn-danger" data-act="deleteProject">Delete project</button></div></div>
-                    ${sidebarCard()}
+                    ${pagesCard()}
                     ${PMT.cloud && ['owner', 'manager'].includes(A.meta?.role) ? '<div class="card" id="intCard" style="grid-column: 1 / -1;"><h3>🔌 Integrations</h3><p class="muted small">Loading…</p></div>' : integrationsOffline()}
-                    <div class="card" style="grid-column: 1 / -1;"><h3>Tools</h3>
-                        <p class="small muted" style="margin-bottom: 0.8rem;">Add any project management tool to this project, whatever the methodology. Tools that come with <strong>${esc(PMT.methodName(P.method))}</strong> are always on. Switching a tool off hides it; its data is kept.</p>
-                        <div id="toolPicker"></div></div>
                     <div class="card" style="grid-column: 1 / -1;"><h3>Methodology</h3>
                         <p class="small muted" style="margin-bottom: 0.8rem;">Currently: <strong>${PMT.methodIcon(P.method)} ${esc(PMT.methodName(P.method))}</strong>. You can switch at any time; all work items, people, milestones, and history are kept. Only the screens and rules change.</p>
                         <div id="methodPicker"></div>
@@ -685,17 +682,6 @@
             loadUsage();
             if (A.loadIntegrations) A.loadIntegrations();
             if (A.state.scrollTo) { const el = document.getElementById(A.state.scrollTo); A.state.scrollTo = null; if (el) requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' })); }
-            PMT.renderToolPicker(document.getElementById('toolPicker'), A.P.method, A.P.settings.tools, tools => {
-                const before = A.F.tools;
-                A.P.settings.tools = tools;
-                A.refreshFeatures();
-                A.fillForFeatures();
-                const added = Object.keys(PMT.TOOLS).filter(k => A.F.tools[k] && !before[k]);
-                const removed = Object.keys(PMT.TOOLS).filter(k => !A.F.tools[k] && before[k]);
-                const names = ks => ks.map(k => PMT.TOOLS[k].label).join(', ');
-                A.commit(added.length ? `Added ${names(added)}` : removed.length ? `Removed ${names(removed)}` : null,
-                    added.length ? `Added ${names(added)}. Find it in the sidebar.` : removed.length ? `Hid ${names(removed)}` : null, added.length ? 'good' : '');
-            });
             PMT.renderMethodPicker(document.getElementById('methodPicker'), A.P.method, v => {
                 pendingMethod = v;
                 const changed = JSON.stringify(v) !== JSON.stringify(A.P.method);
@@ -704,37 +690,73 @@
             });
         }
     });
-    // ─── Sidebar: choose which pages this project shows ───
+    // ─── Pages & tools: one switch per page, view, or working rule ───
+    // A page backed by a tool switches the tool; a tool the method needs can only be hidden.
     const ESSENTIALS = ['overview', 'work', 'board', 'calendar', 'iterations', 'schedule', 'team', 'time', 'files', 'settings'];
-    function sidebarCard() {
-        const F = A.F, hidden = A.P.settings.hiddenViews || [];
-        const label = v => A.viewLabel(v);
-        const placed = new Set();
-        const groups = A.NAV_SECTIONS.map(([t, keys]) => [t, keys.filter(v => F.allViews.includes(v))]).concat([['Other', F.allViews.filter(v => !A.NAV_SECTIONS.some(([, k]) => k.includes(v)))]]);
-        const row = v => { placed.add(v); const always = A.ALWAYS_SHOWN.includes(v); return `<label class="sb-row ${always ? 'locked' : ''}"><span aria-hidden="true">${A.ICONS[v] || ''}</span><span>${esc(label(v))}</span>
-            <input type="checkbox" class="switch" data-change="sbToggle" data-v="${v}" ${always || !hidden.includes(v) ? 'checked' : ''} ${always || A.readOnly ? 'disabled' : ''} aria-label="Show ${esc(label(v))} in the sidebar"></label>`; };
-        return `<div class="card" id="sidebarCard" style="grid-column: 1 / -1;"><h3>🧭 Sidebar</h3>
-            <p class="small muted" style="margin-bottom: 0.8rem;">Choose the pages this project shows in the sidebar. Hiding a page keeps its data; switch it back on any time. Overview, ${esc(label('work'))} and Settings always stay. This applies to everyone on the project.</p>
-            <div class="toolbar" style="margin-bottom: 0.8rem;"><button class="btn btn-ghost btn-sm" data-act="sbPreset" data-v="essentials" ${A.readOnly ? 'disabled' : ''}>Essentials only</button><button class="btn btn-ghost btn-sm" data-act="sbPreset" data-v="all" ${A.readOnly ? 'disabled' : ''}>Show everything</button><span class="muted small">${F.allViews.length - F.views.length} of ${F.allViews.length} pages hidden</span></div>
-            <div class="sb-groups">${groups.filter(([, k]) => k.length).map(([t, keys]) => `<div><div class="nav-h" style="padding: 0 0 0.3rem;">${esc(t)}</div>${keys.map(row).join('')}</div>`).join('')}</div></div>`;
+    const PAGE_TOOL = { iterations: 'iterations', milestones: 'milestones', changes: 'changes', time: 'time', schedule: 'schedule', timeline: 'timeline' };
+    const ROWS = [
+        ['Pages', 'Shown in the sidebar', [
+            ['srs', 'Requirements document before planning starts'], ['iterations', 'Fixed-length sprints with a goal, burndown, and velocity'],
+            ['milestones', 'Checkpoints with target dates'], ['changes', 'Propose, assess, and approve changes'], ['risks', 'Risk register and heat map'],
+            ['time', 'Log hours on tasks and weekly timesheets'], ['files', 'Every file and link in one place']]],
+        ['Views of the work', 'Tabs on the work page', [
+            ['sheet', 'Spreadsheet-style table, edit in place'], ['board', 'Cards in columns by status'], ['calendar', 'Due dates and events by month and week'],
+            ['schedule', 'Gantt chart with dependencies and the critical path'], ['timeline', 'Sprints, milestones, and deliverables over time'], ['org', 'Who reports to whom (a tab on People)']]],
+        ['Working rules', 'How work is planned', [['wbs'], ['moscow'], ['wip']]]
+    ];
+    function rowState(key) {
+        const F = A.F, hidden = (A.P.settings.hiddenViews || []).includes(key);
+        const tool = PAGE_TOOL[key];
+        if (!tool && PMT.TOOLS[key]) return { on: F.tools[key], kind: 'rule', locked: F.locked[key] };
+        if (tool && !F.locked[tool]) return { on: F.tools[tool] && !hidden, kind: 'tool', tool };
+        return { on: !hidden, kind: 'page', locked: tool ? F.locked[tool] : false };
     }
-    function integrationsOffline() {
-        if (PMT.cloud) return '';
-        return '<div class="card" style="grid-column: 1 / -1;"><h3>🔌 Integrations</h3><p class="muted small">Slack, Microsoft Teams, and GitHub need the PM Ready server (sign in to an account). Google Drive, OneDrive, Figma, and GitHub links pasted on tasks work everywhere and show up on the Files page.</p></div>';
+    function pagesCard() {
+        const method = esc(PMT.methodName(A.P.method).replace(/^Hybrid: /, ''));
+        const ro = A.readOnly ? 'disabled' : '';
+        const row = ([key, desc]) => {
+            const st = rowState(key), t = PMT.TOOLS[key];
+            const label = t ? t.label : A.viewLabel(key), icon = t ? t.icon : (A.ICONS[key] || '');
+            const disabled = (st.kind === 'rule' && st.locked) || A.readOnly;
+            return `<label class="pt-row"><span class="pt-ico" aria-hidden="true">${icon}</span>
+                <span class="pt-t"><strong>${esc(label)}</strong><small>${esc(desc || t?.desc || '')}</small>${st.locked ? `<span class="pt-tag">Part of ${method}</span>` : ''}</span>
+                <input type="checkbox" class="switch" data-change="ptToggle" data-v="${key}" ${st.on ? 'checked' : ''} ${disabled ? 'disabled' : ''} ${ro} aria-label="${esc(label)}"></label>`;
+        };
+        const off = A.F.allViews.length - A.F.views.length;
+        return `<div class="card" id="pagesCard" style="grid-column: 1 / -1;"><h3>Pages &amp; tools</h3>
+            <p class="small muted" style="margin-bottom: 0.8rem;">Switch on only what this project needs; it applies to everyone on the project. Switching something off keeps its data. Overview, the work list, People, and Settings are always there.</p>
+            <div class="toolbar" style="margin-bottom: 0.4rem;"><button class="btn btn-ghost btn-sm" data-act="sbPreset" data-v="essentials" ${ro}>Essentials only</button><button class="btn btn-ghost btn-sm" data-act="sbPreset" data-v="all" ${ro}>Show everything</button>${off ? `<span class="muted small">${off} page${off === 1 ? '' : 's'} hidden</span>` : ''}</div>
+            ${ROWS.map(([title, sub, rows]) => `<div class="pt-group"><div class="pt-h">${esc(title)} <span>${esc(sub)}</span></div><div class="pt-list">${rows.map(row).join('')}</div></div>`).join('')}</div>`;
     }
-    A.action('sbToggle', el => {
-        const set = new Set(A.P.settings.hiddenViews || []);
-        el.checked ? set.delete(el.dataset.v) : set.add(el.dataset.v);
-        A.P.settings.hiddenViews = [...set];
+    A.action('ptToggle', el => {
+        const key = el.dataset.v, st = rowState(key), P = A.P;
+        const hidden = new Set(P.settings.hiddenViews || []);
+        P.settings.tools = P.settings.tools || {};
+        const name = PMT.TOOLS[key] ? PMT.TOOLS[key].label : A.viewLabel(key);
+        if (st.kind === 'rule') P.settings.tools[key] = el.checked;
+        else if (st.kind === 'tool') {
+            P.settings.tools[st.tool] = el.checked;
+            if (st.tool === 'iterations' && el.checked && P.settings.tools.timeline === undefined) P.settings.tools.timeline = true;
+            hidden.delete(key);
+        } else {
+            const tool = PAGE_TOOL[key];
+            if (tool && el.checked && !A.F.tools[tool]) P.settings.tools[tool] = true;
+            el.checked ? hidden.delete(key) : hidden.add(key);
+        }
+        P.settings.hiddenViews = [...hidden];
         A.refreshFeatures();
-        A.commit(null, `${el.checked ? 'Showing' : 'Hid'} ${A.viewLabel(el.dataset.v)}`);
+        A.fillForFeatures();
+        A.commit(`${el.checked ? 'Switched on' : 'Switched off'} ${name}`, `${el.checked ? 'Switched on' : 'Switched off'} ${name}`, el.checked ? 'good' : '');
     });
     A.action('sbPreset', el => {
         A.P.settings.hiddenViews = el.dataset.v === 'all' ? [] : A.F.allViews.filter(v => !ESSENTIALS.includes(v));
         A.refreshFeatures();
-        A.commit('Changed the sidebar', el.dataset.v === 'all' ? 'Showing every page' : 'Sidebar trimmed to the essentials', 'good');
+        A.commit('Changed the pages shown', el.dataset.v === 'all' ? 'Showing every page' : 'Trimmed to the essentials', 'good');
     });
-
+    function integrationsOffline() {
+        if (PMT.cloud) return '';
+        return '<div class="card" style="grid-column: 1 / -1;"><h3>🔌 Integrations</h3><p class="muted small">Slack, Microsoft Teams, and GitHub need the PM Ready server (sign in to an account). Google Drive, OneDrive, Figma, and GitHub links pasted on tasks work everywhere and show up on the Files page.</p></div>';
+    }
     A.action('settingsSave', (form, v) => {
         const P = A.P;
         if (!v.name.trim()) return toast('The project needs a name.', 'warn');

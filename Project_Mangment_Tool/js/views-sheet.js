@@ -2,7 +2,7 @@
    Three views:
    • Sheet      a spreadsheet-style grid of all work, in coloured sections
                 (by deliverable/epic, status, or person), editable in place
-   • Files      every file attached to any task, in one place
+   • Files      every file and link: uploads and links on tasks, plus links for the whole project
    • Org chart  who reports to whom (drag a person onto their manager)
    =================================================================== */
 (function () {
@@ -191,8 +191,8 @@
     const ext = name => (String(name).match(/\.([a-z0-9]{1,5})$/i) || [, 'file'])[1].toUpperCase();
     const allFiles = () => A.work().flatMap(i => [
         ...(PMT.cloud ? (i.files || []).map(f => ({ f, i, type: f.type || '' })) : []),
-        ...(i.links || []).map(l => ({ f: { name: l.title || l.url, url: l.url, uploadedAt: l.addedAt }, i, type: 'link', link: A.linkKind(l.url) }))
-    ]).concat((A.P.resources || []).map(r => ({ f: { name: r.title || r.url, url: r.url, uploadedAt: r.addedAt }, i: null, type: 'link', link: A.linkKind(r.url) })));
+        ...(i.links || []).map(l => ({ f: { id: l.id, name: l.title || l.url, url: l.url, uploadedAt: l.addedAt }, i, type: 'link', link: A.linkKind(l.url) }))
+    ]).concat((A.P.resources || []).map(r => ({ f: { id: r.id, name: r.title || r.url, url: r.url, uploadedAt: r.addedAt, note: r.note }, i: null, type: 'link', link: A.linkKind(r.url) })));
 
     A.register('files', {
         render() {
@@ -210,9 +210,9 @@
                     <div class="f-body">
                         <a class="f-name" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer" title="${esc(f.url)}">${s.layout === 'list' ? link.icon + ' ' : ''}${esc(f.name)}</a>
                         <div class="muted small">${esc(link.label)}${f.uploadedAt ? ` · ${when(f.uploadedAt)}` : ''}</div>
-                        ${i ? `<button class="f-task" data-act="openItem" data-id="${i.id}" title="Open the task"><span class="key">${A.keyOf(i)}</span> ${esc(i.title)}</button>` : '<span class="f-task" style="cursor: default;">📌 Project resource</span>'}
+                        ${i ? `<button class="f-task" data-act="openItem" data-id="${i.id}" title="Open the task"><span class="key">${A.keyOf(i)}</span> ${esc(i.title)}</button>` : '<span class="f-task" style="cursor: default;">📌 Whole project</span>'}
                     </div>
-                    <a class="icon-btn f-dl" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(f.name)}" title="Open">↗</a>
+                    <span class="f-acts"><a class="icon-btn" href="${esc(f.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(f.name)}" title="Open">↗</a>${A.readOnly ? '' : `<button class="icon-btn" data-act="fLinkDel" data-id="${f.id}" data-i="${i ? i.id : ''}" aria-label="Remove link ${esc(f.name)}" title="Remove">✕</button>`}</span>
                 </article>`;
                 const img = /^image\/(png|jpe?g|gif|webp|avif|bmp)/.test(type);
                 const open = A.fileUrl(f, /^image\/|pdf/.test(type));
@@ -228,7 +228,7 @@
             };
             const tasks = A.work().filter(i => i.status !== 'done' || (i.files || []).length);
             return {
-                sub: `${list.filter(x => !x.link).length} file${list.filter(x => !x.link).length === 1 ? '' : 's'} (${A.fmtSize(total)}) · ${list.filter(x => x.link).length} link${list.filter(x => x.link).length === 1 ? '' : 's'} · from tasks and project resources`,
+                sub: `${list.filter(x => !x.link).length} file${list.filter(x => !x.link).length === 1 ? '' : 's'} (${A.fmtSize(total)}) · ${list.filter(x => x.link).length} link${list.filter(x => x.link).length === 1 ? '' : 's'} · from tasks and the whole project`,
                 html: `<div class="view-head"><div class="toolbar">
                         <input class="input" type="search" id="fSearch" placeholder="Search files, tasks, people" value="${esc(s.q)}" aria-label="Search files" style="max-width: 18rem;">
                         <select class="select" data-change="fSort" aria-label="Sort files" style="width: auto;">${[['new', 'Newest first'], ['name', 'Name'], ['size', 'Largest first'], ['task', 'By task']].map(([k, l]) => `<option value="${k}" ${s.sort === k ? 'selected' : ''}>Sort: ${l}</option>`).join('')}</select>
@@ -236,8 +236,8 @@
                         <div class="seg small" role="radiogroup" aria-label="Layout"><button role="radio" aria-checked="${s.layout === 'grid'}" data-act="fLayout" data-v="grid">▦ Grid</button><button role="radio" aria-checked="${s.layout === 'list'}" data-act="fLayout" data-v="list">☰ List</button></div>
                     </div></div>
                     <div class="f-kinds" role="radiogroup" aria-label="File type">${KINDS.map(([k, l, test]) => { const n = list.filter(x => test(x.type)).length; return `<button role="radio" aria-checked="${s.k === k}" data-act="fKind" data-v="${k}" ${n || k === 'all' ? '' : 'disabled'}>${l} <span>${n}</span></button>`; }).join('')}</div>
-                    ${!A.readOnly && tasks.length ? `<form class="f-up" data-form="fLink"><span class="small"><strong>Add to</strong></span>
-                        <label class="sr-only" for="fUpTask">Task</label><select class="select" id="fUpTask" name="itemId" required><option value="">Choose a task…</option>${tasks.map(i => `<option value="${i.id}" ${A.state.fUpTask === i.id ? 'selected' : ''}>${A.keyOf(i)} ${esc(i.title)}</option>`).join('')}</select>
+                    ${!A.readOnly ? `<form class="f-up" data-form="fLink"><span class="small"><strong>Add to</strong></span>
+                        <label class="sr-only" for="fUpTask">Task</label><select class="select" id="fUpTask" name="itemId" required><option value="__project" ${!A.state.fUpTask || A.state.fUpTask === '__project' ? 'selected' : ''}>📌 Whole project</option><optgroup label="A task">${tasks.map(i => `<option value="${i.id}" ${A.state.fUpTask === i.id ? 'selected' : ''}>${A.keyOf(i)} ${esc(i.title)}</option>`).join('')}</optgroup></select>
                         ${PMT.cloud ? '<label class="btn btn-ghost btn-sm" for="fUpIn">📎 Upload files</label><input type="file" id="fUpIn" multiple hidden><span class="muted small">or drop here · 10 MB each</span><span class="muted small">·</span>' : ''}
                         <label class="sr-only" for="fLinkUrl">Link</label><input class="input" id="fLinkUrl" name="url" placeholder="Paste a Google Drive, Docs, or GitHub link" style="flex: 1 1 16rem; width: auto;">
                         <button class="btn btn-ghost btn-sm" type="submit">🔗 Add link</button></form>` : ''}
@@ -255,7 +255,7 @@
             if (!input) return;
             const send = async files => {
                 const it = A.item(sel.value);
-                if (!it) { toast('Choose the task the files belong to first.', 'warn'); sel.focus(); return; }
+                if (!it) { toast('Uploaded files belong to a task. Choose the task first (links can go on the whole project).', 'warn'); sel.focus(); return; }
                 if (!files.length) return;
                 toast(`Uploading ${files.length} file${files.length === 1 ? '' : 's'}…`);
                 let ok = 0;
@@ -275,14 +275,27 @@
     A.action('fLayout', el => { FS().layout = el.dataset.v; A.render(); });
     A.action('fSort', el => { FS().sort = el.value; A.render(); });
     A.action('fLink', (form, v) => {
-        const it = A.item(v.itemId);
+        const it = A.item(v.itemId), whole = v.itemId === '__project';
         let url = (v.url || '').trim();
-        if (!it) { toast('Choose the task the link belongs to first.', 'warn'); return; }
+        if (!it && !whole) { toast('Choose where the link belongs first.', 'warn'); return; }
         if (!url) { toast('Paste a link first.', 'warn'); document.getElementById('fLinkUrl')?.focus(); return; }
         if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
         try { new URL(url); } catch (e) { toast('That doesn\'t look like a web address.', 'warn'); return; }
+        if (whole) {
+            (A.P.resources = A.P.resources || []).push({ id: PMT.uid('rs_'), url, title: '', addedAt: new Date().toISOString() });
+            A.commit(`Added a ${A.linkKind(url).label} link to the project`, `${A.linkKind(url).icon} Link added to the project`, 'good');
+            return;
+        }
         (it.links = it.links || []).push({ id: PMT.uid('l_'), url, title: '', addedAt: new Date().toISOString() });
         A.commit(`Added a ${A.linkKind(url).label} link to "${it.title}"`, `${A.linkKind(url).icon} Link added to ${A.keyOf(it)}`, 'good');
+    });
+    A.action('fLinkDel', el => {
+        const it = el.dataset.i ? A.item(el.dataset.i) : null;
+        const list = it ? (it.links || []) : (A.P.resources || []);
+        const l = list.find(x => x.id === el.dataset.id);
+        if (!l || !confirm(`Remove the link "${l.title || l.url}"?`)) return;
+        if (it) it.links = list.filter(x => x !== l); else A.P.resources = list.filter(x => x !== l);
+        A.commit(`Removed link "${l.title || l.url}"`, 'Link removed');
     });
 
     // ══════════════════════════ Org chart ══════════════════════════

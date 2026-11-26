@@ -78,7 +78,6 @@
         changes: { icon: '📝', label: 'Change requests', desc: 'Log, assess, and approve changes before they enter the plan.', base: c => c.change === 'formal' },
         moscow: { icon: '🎯', label: 'MoSCoW priorities', desc: 'Must / Should / Could / Won\'t on every item, with the 60% Must check.', base: c => c.prioritisation === 'moscow' },
         wip: { icon: '🚦', label: 'Work-in-progress limit', desc: 'Cap how many items can be in progress at once.', base: c => c.delivery === 'flow' },
-        resources: { icon: '📌', label: 'Resources', desc: 'One place for important links and files: project resources plus every link and attachment on tasks.', base: () => false },
         time: { icon: '⏱', label: 'Time tracking', desc: 'Log hours on tasks (or run a timer), weekly timesheets, and estimate vs actual hours.', base: () => false, on: true }
     };
 
@@ -116,7 +115,6 @@
             .concat(f.timeline ? ['timeline'] : [])
             .concat(f.schedule ? ['schedule'] : [])
             .concat(f.milestones ? ['milestones'] : [])
-            .concat(tools.resources ? ['resources'] : [])
             .concat(tools.time ? ['time'] : [])
             .concat(['files', 'team', 'org'])
             .concat(f.formalChange ? ['changes'] : [])

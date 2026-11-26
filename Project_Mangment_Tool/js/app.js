@@ -49,7 +49,7 @@
         return list.find(i => i.id === A.state.planIterId) || list[0] || null;
     };
     // Pages the project manager hid from the sidebar (Settings → Sidebar); their data is kept
-    A.ALWAYS_SHOWN = ['overview', 'work', 'settings'];
+    A.ALWAYS_SHOWN = ['overview', 'work', 'team', 'settings'];
     A.refreshFeatures = () => {
         A.F = PMT.features(A.P.method, A.P.settings.tools || {});
         const hidden = A.P.settings.hiddenViews || [];
@@ -166,14 +166,23 @@
     };
 
     // ─── Shell ───
-    // Sidebar sections, so a long list of pages stays readable
+    // Pages that show the same data in different ways are one page with tabs (like a Notion database)
+    A.GROUPS = { work: ['work', 'sheet', 'board', 'calendar', 'schedule', 'timeline'], team: ['team', 'org'] };
+    A.groupOf = v => Object.keys(A.GROUPS).find(g => A.GROUPS[g].includes(v)) || null;
+    A.state.lastIn = {};
+    // Sidebar: one entry per page (a group counts once)
     A.NAV_SECTIONS = [
-        ['Plan', ['overview', 'srs', 'work', 'milestones', 'iterations', 'timeline', 'changes', 'risks']],
-        ['Views', ['sheet', 'board', 'calendar', 'schedule']],
-        ['Team & files', ['team', 'org', 'time', 'files', 'resources']]
+        ['Plan', ['overview', 'srs', 'work', 'iterations', 'milestones']],
+        ['Control', ['changes', 'risks']],
+        ['Team', ['team', 'time', 'files']]
     ];
     const ICONS = A.ICONS = { time: '⏱', sheet: '🧾', files: '📁', org: '🧭', srs: '📐', resources: '📌', overview: '🏠', work: '📋', board: '🗂️', calendar: '📅', iterations: '🔁', timeline: '🗓️', schedule: '📊', milestones: '🏁', team: '👥', changes: '📝', risks: '⚠️', settings: '⚙️' };
     A.viewLabel = key => key === 'work' ? A.F.workLabel : key === 'iterations' ? `${A.F.iterName}s` : PMT.VIEW_LABELS[key];
+    // Page title (a group's name) and tab label (the view inside it)
+    A.pageLabel = key => { const g = A.groupOf(key); return g === 'team' ? 'People' : g === 'work' ? A.F.workLabel : A.viewLabel(key); };
+    A.pageIcon = key => { const g = A.groupOf(key); return g === 'team' ? '👥' : g === 'work' ? '📋' : ICONS[key]; };
+    A.tabLabel = key => key === 'work' ? (A.F.hierarchy ? 'WBS' : 'List') : key === 'team' ? 'Team' : key === 'sheet' ? 'Table' : A.viewLabel(key);
+    const TAB_ICONS = { work: '☰', sheet: '▦', board: '▥', calendar: '📅', schedule: '📊', timeline: '🗓️', team: '👥', org: '🧭' };
 
     function renderShell() {
         const P = A.P, F = A.F;
@@ -184,15 +193,21 @@
             risks: P.risks.filter(r => r.status === 'open').length
         };
         document.getElementById('sidebar').innerHTML = `
-            <div class="brand-row"><a class="brand" href="index.html">PM Ready<span>Project Tool</span></a></div>
-            <div class="proj"><strong>${esc(P.name)}</strong><span class="method">${PMT.methodIcon(P.method)} ${esc(PMT.methodName(P.method))}</span>${A.meta ? `<span class="method" title="${esc(PMT.ROLE_HELP[A.meta.role])}">${A.meta.companyName ? `🏢 ${esc(A.meta.companyName)} · ` : ''}Your access: ${PMT.ROLE_LABELS[A.meta.role]}</span>` : ''}</div>
+            <a class="ws" href="index.html" title="All projects"><span class="ws-ico" aria-hidden="true">${esc((P.name.trim()[0] || 'P').toUpperCase())}</span><span class="ws-t"><strong>${esc(P.name)}</strong><small>${PMT.methodIcon(P.method)} ${esc(PMT.methodName(P.method))}</small></span><span class="ws-sw" aria-hidden="true">⇅</span></a>
+            ${A.meta ? `<div class="ws-role" title="${esc(PMT.ROLE_HELP[A.meta.role])}">${A.meta.companyName ? `🏢 ${esc(A.meta.companyName)} · ` : ''}${PMT.ROLE_LABELS[A.meta.role]}</div>` : ''}
             <nav aria-label="Project">${navHtml(counts)}</nav>
-            <div class="foot">${PMT.cloud ? PMT.userMenuHtml() : ''}<a href="index.html">← All projects</a><a href="../index.html">PM Ready home</a></div>`;
+            <div class="foot">${PMT.cloud ? PMT.userMenuHtml() : ''}<a href="index.html">📁 All projects</a><a href="../index.html">🎓 PM Ready home</a></div>`;
+        const crumbs = document.getElementById('crumbs');
+        if (crumbs) crumbs.innerHTML = `<a href="index.html">Projects</a><span aria-hidden="true">/</span><span class="c-proj">${esc(P.name)}</span><span aria-hidden="true">/</span><span class="c-page">${A.pageIcon(A.view)} ${esc(A.pageLabel(A.view))}</span>`;
     }
 
     function navHtml(counts) {
         const F = A.F, placed = new Set();
-        const link = v => `<a href="#${v}" ${A.view === v ? 'aria-current="page"' : ''}><span aria-hidden="true">${ICONS[v]}</span>${esc(A.viewLabel(v))}${counts[v] ? `<span class="count">${counts[v]}</span>` : ''}</a>`;
+        // A group's entry opens the tab used last (or its first visible tab)
+        const target = v => { const g = A.groupOf(v); if (!g) return v; const vis = A.GROUPS[g].filter(x => F.views.includes(x)); return vis.includes(A.state.lastIn[g]) ? A.state.lastIn[g] : (vis[0] || v); };
+        const current = v => A.view === v || (A.groupOf(v) && A.groupOf(v) === A.groupOf(A.view));
+        const link = v => `<a href="#${target(v)}" ${current(v) ? 'aria-current="page"' : ''}><span class="nav-i" aria-hidden="true">${A.pageIcon(v)}</span><span class="nav-l">${esc(A.groupOf(v) ? A.pageLabel(v) : A.viewLabel(v))}</span>${counts[v] ? `<span class="count">${counts[v]}</span>` : ''}</a>`;
+        Object.values(A.GROUPS).flat().forEach(v => { if (!['work', 'team'].includes(v)) placed.add(v); });
         const secs = A.NAV_SECTIONS.map(([title, keys]) => {
             const list = keys.filter(v => F.views.includes(v));
             list.forEach(v => placed.add(v));
@@ -201,11 +216,11 @@
         const rest = F.views.filter(v => !placed.has(v) && v !== 'settings');
         const hiddenN = F.allViews.length - F.views.length;
         return `${secs}${rest.length ? `<div class="nav-sec">${rest.map(link).join('')}</div>` : ''}
-            <div class="nav-sec">${link('settings')}${A.readOnly ? '' : `<button type="button" class="nav-custom" data-act="customiseSidebar">✎ Customise sidebar${hiddenN ? ` <span class="muted">(${hiddenN} hidden)</span>` : ''}</button>`}</div>`;
+            <div class="nav-sec">${link('settings')}${A.readOnly ? '' : `<button type="button" class="nav-custom" data-act="customiseSidebar"><span class="nav-i" aria-hidden="true">＋</span><span class="nav-l">Pages &amp; tools${hiddenN ? ` <span class="muted">· ${hiddenN} off</span>` : ''}</span></button>`}</div>`;
     }
     A.action('customiseSidebar', () => {
-        A.state.scrollTo = 'sidebarCard';
-        if (A.view === 'settings') { document.getElementById('sidebarCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); A.state.scrollTo = null; }
+        A.state.scrollTo = 'pagesCard';
+        if (A.view === 'settings') { document.getElementById('pagesCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); A.state.scrollTo = null; }
         else location.hash = '#settings';
     });
 
@@ -214,8 +229,13 @@
         renderShell();
         renderSwitcher();
         const def = A.views[A.view];
+        const g = A.groupOf(A.view);
+        if (g) A.state.lastIn[g] = A.view;
         const out = def.render();
-        document.getElementById('viewTitle').textContent = A.viewLabel(A.view);
+        document.getElementById('viewTitle').textContent = A.pageLabel(A.view);
+        const ico = document.getElementById('viewIcon');
+        if (ico) ico.textContent = A.pageIcon(A.view);
+        document.body.classList.remove('side-open');
         document.getElementById('viewSub').textContent = out.sub || '';
         document.getElementById('view').innerHTML = out.html;
         if (def.mount) def.mount(document.getElementById('view'));
@@ -226,17 +246,14 @@
     // ─── View switcher: the same work shown as a sheet, list, board, calendar, Gantt… ───
     const SAME_DATA = ['sheet', 'work', 'board', 'calendar', 'schedule', 'timeline'];
     function renderSwitcher() {
-        let el = document.getElementById('vswitch');
-        const list = SAME_DATA.filter(v => A.F.views.includes(v));
-        if (!el) {
-            el = document.createElement('nav');
-            el.id = 'vswitch';
-            el.className = 'vswitch';
-            el.setAttribute('aria-label', 'Switch view');
-            document.querySelector('.topbar .spacer')?.before(el);
-        }
-        el.hidden = !list.includes(A.view);
-        el.innerHTML = list.map(v => `<a href="#${v}" ${A.view === v ? 'aria-current="page"' : ''}>${A.view === v ? '<span class="vs-ind" aria-hidden="true"></span>' : ''}<span class="vs-t"><span aria-hidden="true">${ICONS[v]}</span><span class="vs-l">${esc(A.viewLabel(v))}</span></span></a>`).join('');
+        const el = document.getElementById('vswitch');
+        if (!el) return;
+        const g = A.groupOf(A.view);
+        const list = g ? A.GROUPS[g].filter(v => A.F.views.includes(v)) : [];
+        el.hidden = list.length < 2;
+        el.setAttribute('aria-label', `${A.pageLabel(A.view)} views`);
+        el.innerHTML = list.map(v => `<a href="#${v}" ${A.view === v ? 'aria-current="page"' : ''}>${A.view === v ? '<span class="vs-ind" aria-hidden="true"></span>' : ''}<span class="vs-t"><span aria-hidden="true">${TAB_ICONS[v] || ICONS[v]}</span><span class="vs-l">${esc(A.tabLabel(v))}</span></span></a>`).join('')
+            + (A.readOnly ? '' : `<button type="button" class="vs-more" data-act="customiseSidebar" title="Choose which views this project shows">＋ View</button>`);
     }
 
     // Each work item keeps a name across views, so it glides from a row to a card to a bar
@@ -632,6 +649,8 @@
             const list = document.getElementById('depList');
             if (list && !list.hidden) { e.preventDefault(); list.hidden = true; }
         });
+        document.getElementById('sideToggle')?.addEventListener('click', () => document.body.classList.toggle('side-open'));
+        document.getElementById('sideScrim')?.addEventListener('click', () => document.body.classList.remove('side-open'));
         document.getElementById('addItemTop').addEventListener('click', () => A.openItem(null, A.view === 'board' && A.F.iterations && A.activeIteration() ? { iterationId: A.activeIteration().id, status: 'todo' } : {}));
         window.addEventListener('hashchange', route);
         // Another tab saved this project: reload it so both tabs show the same data

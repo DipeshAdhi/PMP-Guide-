@@ -3,7 +3,6 @@
    • priority (Highest → Lowest)          • task risk (manual + automatic signals)
    • checklist inside a task               • links and file attachments per task
    • comments on tasks and the project     • "due soon" for the signed-in person
-   • the Resources page (links + files of every task, plus project resources)
    Comments and files use the server when there is one (PMT.cloud);
    in browser-only mode comments live in the project and files are unavailable.
    =================================================================== */
@@ -341,7 +340,7 @@
             <input class="input ed-addsub" id="clNew" maxlength="200" placeholder="＋ Add a checklist item and press Enter" aria-label="New checklist item" autocomplete="off">
         </section>
         <section class="ed-sec" aria-labelledby="lnkH">
-            <div class="ed-sec-head"><h3 id="lnkH">🔗 Links &amp; resources</h3><span class="muted small">Google Drive, Docs, GitHub, Figma…</span></div>
+            <div class="ed-sec-head"><h3 id="lnkH">🔗 Links</h3><span class="muted small">Google Drive, Docs, GitHub, Figma…</span></div>
             <ul class="ed-links" id="edLinks">${links.map(linkRow).join('')}</ul>
             <div class="ed-linkadd"><input class="input" id="lnkUrl" type="url" placeholder="Paste a Google Drive, Docs, or GitHub link" aria-label="Link address"><input class="input" id="lnkTitle" maxlength="120" placeholder="Title (optional)" aria-label="Link title"><button type="button" class="btn btn-ghost btn-sm" id="lnkAdd">Add link</button></div>
         </section>
@@ -450,55 +449,4 @@
         A.wireComments(body);
     };
 
-    // ─── Resources page (tool) ───
-    A.register('resources', {
-        render() {
-            const P = A.P;
-            P.resources = P.resources || [];
-            const q = (A.state.resQ || '').toLowerCase();
-            const hit = s => !q || String(s || '').toLowerCase().includes(q);
-            const withRes = A.work().filter(i => (i.links || []).length || (i.files || []).length);
-            const rows = withRes.flatMap(i => [
-                ...(i.links || []).map(l => ({ kind: 'link', item: i, title: l.title || l.url, url: l.url, at: l.addedAt })),
-                ...(i.files || []).map(f => ({ kind: 'file', item: i, title: f.name, file: f, at: f.uploadedAt }))
-            ]).filter(r => hit(r.title) || hit(r.item.title) || hit(A.keyOf(r.item)));
-            const proj = P.resources.filter(r => hit(r.title) || hit(r.url) || hit(r.note));
-            return {
-                sub: `${P.resources.length} project resource${P.resources.length === 1 ? '' : 's'} · ${rows.length} link${rows.length === 1 ? '' : 's'} and file${rows.length === 1 ? '' : 's'} on tasks`,
-                html: `<div class="qf" style="margin-bottom: 1rem;"><input class="input qf-search" type="search" id="resSearch" placeholder="Search resources" value="${esc(A.state.resQ || '')}" aria-label="Search resources"></div>
-                <div class="grid" style="grid-template-columns: minmax(0, 1.4fr) minmax(280px, 1fr); align-items: start;">
-                    <div class="card"><h3>📌 Project resources</h3>
-                        <p class="muted small" style="margin-bottom: 0.6rem;">Important documents, designs, contracts, drives, and tools for the whole project.</p>
-                        ${proj.length ? `<div class="table-wrap"><table class="tbl"><tbody>${proj.map(r => `<tr><td><a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer"><strong>${esc(r.title || r.url)}</strong></a>${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ''}</td><td>${r.category ? `<span class="pill">${esc(r.category)}</span>` : ''}</td><td><button class="icon-btn" data-act="resDel" data-id="${r.id}" aria-label="Remove ${esc(r.title || r.url)}">✕</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted small">None yet.</p>'}
-                        <form class="team-add" data-form="resAdd" style="margin-top: 0.8rem;">
-                            <div class="field"><label for="rsUrl">Link</label><input class="input" id="rsUrl" name="url" required placeholder="https://…"></div>
-                            <div class="field"><label for="rsTitle">Title</label><input class="input" id="rsTitle" name="title" maxlength="120" placeholder="e.g. Requirements document"></div>
-                            <div class="field"><label for="rsCat">Category</label><input class="input" id="rsCat" name="category" maxlength="40" list="resCats" placeholder="e.g. Design"><datalist id="resCats">${['Requirements', 'Design', 'Contract', 'Report', 'Meeting notes', 'Tool'].map(c => `<option value="${c}">`).join('')}</datalist></div>
-                            <button class="btn btn-primary" type="submit">Add</button></form>
-                    </div>
-                    <div class="card"><h3>📎 From tasks</h3>
-                        ${rows.length ? `<ul class="res-list">${rows.map(r => `<li>${r.kind === 'link' ? `<a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">🔗 ${esc(r.title)}</a>` : PMT.cloud ? `<a href="${fileUrl(r.file, /^image\/|pdf/.test(r.file.type))}" target="_blank" rel="noopener">${fileIcon(r.file.type)} ${esc(r.title)}</a>` : `📎 ${esc(r.title)}`}
-                            <button class="linklike small" data-act="openItem" data-id="${r.item.id}"><span class="key">${A.keyOf(r.item)}</span> ${esc(r.item.title)}</button></li>`).join('')}</ul>` : '<p class="muted small">Links and files added to tasks show up here.</p>'}
-                    </div></div>`
-            };
-        },
-        mount(root) {
-            const s = root.querySelector('#resSearch');
-            if (s) s.addEventListener('input', () => { A.state.resQ = s.value; const pos = s.selectionStart; A.render(); const again = document.getElementById('resSearch'); again.focus(); again.setSelectionRange(pos, pos); });
-        }
-    });
-    A.action('resAdd', (form, v) => {
-        let url = v.url.trim();
-        if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
-        try { new URL(url); } catch (e) { toast('That doesn\'t look like a web address.', 'warn'); return; }
-        A.P.resources = A.P.resources || [];
-        A.P.resources.push({ id: PMT.uid('rs_'), url, title: v.title.trim(), category: v.category.trim(), addedAt: new Date().toISOString() });
-        A.commit(`Added resource "${v.title.trim() || url}"`, 'Resource added', 'good');
-    });
-    A.action('resDel', el => {
-        const r = A.P.resources.find(x => x.id === el.dataset.id);
-        if (!confirm(`Remove "${r.title || r.url}"?`)) return;
-        A.P.resources = A.P.resources.filter(x => x !== r);
-        A.commit(`Removed resource "${r.title || r.url}"`);
-    });
 })();
