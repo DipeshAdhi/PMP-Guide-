@@ -412,8 +412,10 @@
                         if (!t || rowIndex[i.id] == null) return;
                         const x1 = x(t.endDate) + dayW - 2, y1 = rowIndex[i.id] * ROW + ROW / 2;
                         const bad = i.status !== 'done' && t.endDate > m.targetDate;
-                        const out1 = x1 + 8, in2 = Math.min(mx - 10, Math.max(out1, mx - 10));
-                        const d = `M${x1} ${y1} H${Math.max(out1, in2)} V${my} H${mx}`;
+                        const out1 = x1 + 8, cx = mx + 9;
+                        // Work finishing after the diamond comes down onto its top point
+                        const d = out1 <= mx - 10 ? `M${x1} ${y1} H${mx - 10} V${my} H${mx}`
+                            : `M${x1} ${y1} H${out1} V${my - 16} H${cx} V${my - 10}`;
                         paths.push(`<g class="jt-dep jt-dep-ms ${bad ? 'bad' : ''}"><path d="${d}" marker-end="url(#${bad ? 'jtArrBad' : 'jtArrMs'})"/><title>${A.keyOf(i)} → ◆ ${esc(m.name)}${bad ? ` (finishes ${D.fmt(t.endDate)}, after the milestone)` : ''}</title></g>`);
                     });
                     return;

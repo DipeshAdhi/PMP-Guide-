@@ -1,0 +1,9 @@
+# Never upload secrets or local-only files when deploying from this Mac with `vercel deploy`
+**/.env
+**/.env.*
+!backend/.env.example
+**/node_modules
+**/.DS_Store
+.claude
+deploy/backups
+public

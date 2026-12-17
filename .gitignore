@@ -36,3 +36,9 @@ backend/.env
 
 # Server database backups
 deploy/backups/
+
+# Vercel (temporary hosting): build output and local link
+public/
+.vercel/
+.vercel
+.env*
