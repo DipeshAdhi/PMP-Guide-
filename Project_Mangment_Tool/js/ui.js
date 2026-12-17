@@ -41,7 +41,8 @@
         a.download = filename;
         document.body.appendChild(a);
         a.click();
-        setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+        // Some browsers start the download after the click returns; keep the file alive a little longer
+        setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
     }
 
     const STATUS = { backlog: 'Backlog', todo: 'To do', doing: 'In progress', review: 'Review', done: 'Done' };

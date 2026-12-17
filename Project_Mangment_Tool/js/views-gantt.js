@@ -3,16 +3,19 @@
    Left: a simple issue list (key, summary, status, assignee, start, due, ✓).
    Right: bars on the calendar.
      • drag a bar to move it, drag its ends to change start/due
-     • click an empty row to schedule an item that has no dates
+     • drag across an empty row to set dates (a click gives 3 working days)
      • drag the ● at a bar's end onto another bar to add a dependency
      • click an arrow to remove a dependency (red = broken)
-   Subtasks nest under their parent; ＋ adds one, "Create" rows add items.
+   Subtasks nest under their parent; ＋ adds one. TeamGantt-style adding:
+   "＋ Add task" rows under each deliverable, "＋ Add deliverable" and
+   "＋ Add milestone" rows, drag across an empty row to draw its dates,
+   and drag a milestone ◆ to move it.
    =================================================================== */
 (function () {
     const A = PMT.app;
     const { esc, toast, STATUS } = PMT.ui;
     const D = PMT.dates;
-    const ROW = 40;
+    const ROW = 44;
     const ZOOM = { days: 34, weeks: 18, months: 6 };
     const TYPE_ICON = { group: 't-epic', story: 't-story', bug: 't-bug', task: 't-task' };
 
@@ -29,10 +32,14 @@
     ];
     const PREFS = 'pmt_gantt_prefs';
     const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREFS)) || {}; } catch (e) { return {}; } })();
-    const savePrefs = () => { try { localStorage.setItem(PREFS, JSON.stringify({ cols: A.state.gCols, mode: A.state.gMode })); } catch (e) {} };
+    const savePrefs = () => { try { localStorage.setItem(PREFS, JSON.stringify({ cols: A.state.gCols, mode: A.state.gMode, color: A.state.gColor, avail: A.state.gAvail, ms: A.state.gMs })); } catch (e) {} };
+    // TeamGantt-style options: colour bars by status / deliverable / person; availability strip under the chart
+    A.state.gColor = prefs.color || 'status';
+    A.state.gAvail = prefs.avail !== false;
+    A.state.gMs = prefs.ms !== false;
     A.state.gCols = Object.assign(Object.fromEntries(COLS.map(c => [c.k, c.def])), prefs.cols || {});
     // 'list' = table only (like Jira's list), 'both' = table + chart, 'chart' = key + summary + chart
-    A.state.gMode = prefs.mode || (window.innerWidth < 900 ? 'list' : 'both');
+    A.state.gMode = prefs.mode || (window.innerWidth < 900 ? 'list' : 'chart');
     // Width of the table: fixed bits (expand, type, ＋, done, gaps, padding) + the columns
     function leftWidth(showFields) {
         const c = A.state.gCols;
@@ -68,14 +75,45 @@
             rows.push({ kind: 'group', item: g, depth: 0, kids: kids.length, open });
             if (open) {
                 kids.forEach(k => pushItem(k, 1));
-                if (!filtering) rows.push({ kind: 'create', parentId: g.id, depth: 1, label: `Create in ${g.title}` });
+                if (!filtering && !A.readOnly) rows.push({ kind: 'create', parentId: g.id, depth: 1, label: 'Add task' });
             }
         });
         const loose = A.ranked().filter(i => !i.parentId || !A.item(i.parentId));
         if (A.groups().length && loose.some(visible)) rows.push({ kind: 'label', text: `Not in a ${A.groupWord().toLowerCase()}` });
         loose.forEach(i => pushItem(i, 0));
-        if (!filtering) rows.push({ kind: 'create', parentId: null, depth: 0, label: 'Create work item' });
+        if (!filtering && !A.readOnly) {
+            rows.push({ kind: 'create', parentId: null, depth: 0, label: A.groups().length ? `Add task (not in a ${A.F.wbs ? 'deliverable' : 'epic'})` : 'Add task' });
+            rows.push({ kind: 'createGroup', depth: 0, label: `Add ${A.F.wbs ? 'deliverable' : 'epic'}` });
+        }
         return rows;
+    }
+
+    // Milestones as their own rows (like MS Project): each sits right after the
+    // deliverable holding the last piece of work it waits for; the rest go at the end.
+    function placeMilestones(rows) {
+        const list = A.P.milestones.filter(m => m.targetDate).sort((a, b) => a.targetDate.localeCompare(b.targetDate));
+        const at = {};
+        const idxOf = {};
+        rows.forEach((r, k) => { if (r.item) idxOf[r.item.id] = k; });
+        const blockEnd = k => {
+            const top = rows[k];
+            if (top.kind === 'item' && top.depth === 0) { while (rows[k + 1] && rows[k + 1].depth > 0 && rows[k + 1].kind !== 'group') k++; return k; }
+            while (rows[k + 1] && !['group', 'createGroup', 'label'].includes(rows[k + 1].kind) && !(rows[k + 1].kind === 'create' && rows[k + 1].depth <= 1) && !(rows[k + 1].kind === 'item' && rows[k + 1].depth === 0)) k++;
+            return k;
+        };
+        const tail = [];
+        list.forEach(m => {
+            const ks = m.itemIds.map(id => idxOf[id]).filter(k => k != null);
+            if (!ks.length) { tail.push(m); return; }
+            const k = blockEnd(Math.max(...ks));
+            (at[k] = at[k] || []).push(m);
+        });
+        Object.keys(at).map(Number).sort((a, b) => b - a).forEach(k => rows.splice(k + 1, 0, ...at[k].map(ms => ({ kind: 'ms', ms, depth: rows[k].depth > 0 ? 1 : 0 }))));
+        // End of the list: milestones with no visible work, then the add row
+        let end = rows.length;
+        while (end > 0 && ['create', 'createGroup'].includes(rows[end - 1].kind) && rows[end - 1].depth === 0) end--;
+        rows.splice(end, 0, ...tail.map(ms => ({ kind: 'ms', ms, depth: 0 })));
+        if (!A.readOnly) rows.push({ kind: 'msCreate', depth: 0 });
     }
 
     // Every work item under a group or item (for roll-ups)
@@ -86,6 +124,208 @@
         return out;
     }
 
+    // Bar colour: status (default, by CSS class), the deliverable it belongs to, or the person doing it
+    function topGroup(i) { let p = A.item(i.parentId); while (p && p.kind !== 'group') p = A.item(p.parentId); return p; }
+    function barColor(i) {
+        if (A.state.gColor === 'group') { const g = topGroup(i); return g ? PMT.ui.colorFor(g.id) : '#9B9A97'; }
+        if (A.state.gColor === 'person') return i.assigneeId ? PMT.ui.colorFor(i.assigneeId) : '#9B9A97';
+        return '';
+    }
+
+    // Availability (like TeamGantt): per person and week, how many working days of tasks overlap that week
+    function availability(s, start, total, dayW, x) {
+        const weeks = [];
+        for (let k = 0; k < total; k += 7) weeks.push(D.addDays(start, k));
+        const open = A.work().filter(i => i.status !== 'done' && s.byId[i.id]);
+        const rows = A.P.members.map(m => {
+            const mine = open.filter(i => A.isAssigned(i, m.id));
+            const cells = weeks.map(w => {
+                const wEnd = D.addDays(w, 4);   // Monday–Friday
+                let days = 0, n = 0;
+                mine.forEach(i => {
+                    const t = s.byId[i.id];
+                    const a = t.startDate > w ? t.startDate : w, b = t.endDate < wEnd ? t.endDate : wEnd;
+                    if (a <= b) { n++; days += D.workdaysInRange ? D.workdaysInRange(a, b).length : D.daysBetween(a, b) + 1; }
+                });
+                return { w, n, load: days / 5 };
+            });
+            return { m, cells };
+        });
+        return rows.map(({ m, cells }) => `<div class="jt-row jt-av-row"><div class="jt-left"><span class="jt-chev"></span>${PMT.ui.avatar(m, 22)}<span class="jt-av-name">${esc(m.name)}</span></div>
+            <div class="jt-track" style="width:${total * dayW}px">${cells.filter(c => c.n).map(c => `<span class="jt-av ${c.load > 1.2 ? 'over' : c.load > 0.8 ? 'full' : ''}" style="left:${x(c.w) + 2}px; width:${7 * dayW - 4}px" title="${esc(m.name)}, week of ${D.fmt(c.w)}: ${c.n} task${c.n === 1 ? '' : 's'}, ${Math.round(c.load * 100)}% of the week${c.load > 1.2 ? ' (overloaded)' : ''}">${dayW * 7 >= 60 ? `${c.n} · ${Math.round(c.load * 100)}%` : c.n}</span>`).join('')}</div></div>`).join('');
+    }
+
+    // Milestones on the Gantt: two lanes, and each name stops before the next diamond in its lane
+    function msLanes(list, x, dayW) {
+        const sorted = list.slice().sort((a, b) => a.targetDate.localeCompare(b.targetDate));
+        const end = [-Infinity, -Infinity], out = [];
+        sorted.forEach(m => {
+            const mx = x(m.targetDate) + dayW / 2;
+            const lane = mx - 10 > end[0] ? 0 : mx - 10 > end[1] ? 1 : (end[0] <= end[1] ? 0 : 1);
+            const w = Math.min(190, 8 + m.name.length * 6.6);
+            end[lane] = mx + 20 + w;
+            out.push({ m, lane, mx });
+        });
+        out.forEach(o => {
+            const next = out.filter(n => n.lane === o.lane && n.mx > o.mx).sort((a, b) => a.mx - b.mx)[0];
+            o.room = Math.max(40, Math.min(190, (next ? next.mx - o.mx - 30 : 190)));
+        });
+        return out;
+    }
+
+    // Critical path summary + table of early/late dates and float (the CPM numbers)
+    function cpmSummary(s) {
+        const list = A.work().filter(i => s.byId[i.id]).map(i => ({ i, t: s.byId[i.id] }));
+        const crit = list.filter(x => x.t.critical).sort((a, b) => a.t.es - b.t.es);
+        const days = Math.max(0, s.end - Math.min(0, ...list.map(x => x.t.es)));
+        return `<div class="cpm-card">
+            <div class="cpm-head"><span class="cpm-dot" aria-hidden="true"></span><strong>Critical path</strong>
+                <span class="muted small">${crit.length} of ${list.length} tasks have no float · finish ${D.fmt(s.finishDate, { day: 'numeric', month: 'short', year: 'numeric' })} · ${days} working days</span>
+                ${A.F.cpm ? '<a class="jt-link-btn cpm-go" href="#cpm">Network diagram, float and paths →</a>' : A.readOnly ? '' : '<button class="jt-link-btn cpm-go" data-act="cpmEnable">＋ Add the Critical path tab</button>'}</div>
+            ${crit.length ? `<div class="cpm-chain">${crit.map(({ i }) => `<button class="cpm-step" data-act="openItem" data-id="${i.id}"><span class="key">${A.keyOf(i)}</span> ${esc(i.title)}</button>`).join('<span aria-hidden="true">→</span>')}</div>` : ''}
+        </div>`;
+    }
+
+    // Float table from the dates on the Gantt chart
+    function floatTable(s) {
+        const list = A.work().filter(i => s.byId[i.id]).map(i => ({ i, t: s.byId[i.id] })).sort((a, b) => a.t.es - b.t.es || a.t.float - b.t.float);
+        if (!list.length) return '<p class="muted small">Give tasks dates or durations first.</p>';
+        return `<div class="table-wrap"><table class="tbl cpm-tbl"><thead><tr><th>Task</th><th>Duration</th><th title="Early start">ES</th><th title="Early finish">EF</th><th title="Late start">LS</th><th title="Late finish">LF</th><th title="Total float: slip without moving the project finish">Total float</th><th title="Free float: slip without delaying the next task">Free float</th><th>Waits for</th></tr></thead><tbody>
+            ${list.map(({ i, t }) => `<tr class="${t.critical ? 'is-crit' : ''}"><td><button class="linklike" data-act="openItem" data-id="${i.id}"><span class="key">${A.keyOf(i)}</span> ${esc(i.title)}</button></td><td>${t.duration}d</td><td>${D.fmt(t.startDate)}</td><td>${D.fmt(t.endDate)}</td><td>${D.fmt(t.lateStart)}</td><td>${D.fmt(t.lateFinish)}</td>
+                <td><b class="${t.critical ? 'fl-crit' : ''}">${t.float}d</b></td><td>${t.freeFloat}d</td>
+                <td class="small">${t.preds.map(p => `${A.keyOf(A.item(p.id))} <span class="pill">${p.type}${p.lag ? (p.lag > 0 ? '+' : '') + p.lag : ''}</span>`).join(' ') || '<span class="muted">—</span>'}</td></tr>`).join('')}
+        </tbody></table></div>
+        <p class="muted small" style="margin-top: 0.6rem;">From the dates on the Gantt chart. <b>Total float</b> = late start − early start: how many working days a task can slip before the project finish moves. <b>Free float</b>: how far it can slip before the next task is delayed. 0 or negative total float = critical.</p>`;
+    }
+
+    // ═══ The Critical path tab ═══
+    A.register('cpm', {
+        render() {
+            const tab = A.state.cpmView || 'net', basis = A.state.cpmBasis || 'days';
+            const r = PMT.schedule.network(A.P), s = PMT.schedule.buildSchedule(A.P);
+            const crit = r.order.filter(id => r.byId[id].critical);
+            const linked = A.work().some(i => (i.deps || []).length);
+            return {
+                sub: r.order.length ? `${r.order.length} activities · critical path ${r.end} working days · ${crit.length} critical` : 'Network diagram, float, and paths',
+                html: `<div class="view-head"><div class="toolbar">
+                        <div class="jt-zoom" role="tablist" aria-label="Critical path view">${[['net', 'Network diagram'], ['float', 'Float table'], ['paths', 'All paths']].map(([k, l]) => `<button role="tab" aria-checked="${tab === k}" aria-selected="${tab === k}" data-act="cpmView" data-v="${k}">${l}</button>`).join('')}</div>
+                    </div><div class="toolbar">
+                        ${tab === 'net' ? `<div class="jt-zoom" role="radiogroup" aria-label="Show times as">${[['days', 'Day numbers'], ['dates', 'Dates']].map(([k, l]) => `<button role="radio" aria-checked="${basis === k}" data-act="cpmBasis" data-v="${k}">${l}</button>`).join('')}</div>
+                        <button class="btn btn-ghost btn-sm" data-act="cpmPng" ${r.order.length ? '' : 'disabled'}>⬇ Download PNG</button>` : ''}
+                    </div></div>
+                    ${!linked && r.order.length ? `<div class="note" style="margin-bottom: 1rem;">No dependencies yet, so every task is its own path. Open a task and add what it <b>waits for</b> (FS, SS, FF, SF), or drag the ● from one Gantt bar to another.</div>` : ''}
+                    ${crit.length ? `<div class="cpm-chain" style="margin: 0 0 1rem;"><span class="cpm-dot" aria-hidden="true"></span>${crit.map(id => `<button class="cpm-step" data-act="openItem" data-id="${id}"><span class="key">${A.keyOf(A.item(id))}</span> ${esc(A.item(id).title)}</button>`).join('<span aria-hidden="true">→</span>')}</div>` : ''}
+                    ${tab === 'net' ? networkView(basis) : tab === 'float' ? floatTable(s) : pathsView()}`
+            };
+        }
+    });
+    A.action('cpmView', el => { A.state.cpmView = el.dataset.v; A.render(); });
+    A.action('cpmBasis', el => { A.state.cpmBasis = el.dataset.v; A.render(); });
+    A.action('cpmEnable', () => {
+        A.P.settings.tools = { ...(A.P.settings.tools || {}), cpm: true };
+        A.P.settings.hiddenViews = (A.P.settings.hiddenViews || []).filter(v => v !== 'cpm');
+        A.refreshFeatures(); A.fillForFeatures();
+        A.commit('Switched on the Critical path tab', 'Critical path tab added next to the Gantt chart', 'good');
+    });
+    // Download the network diagram as a PNG (the SVG carries its own styles)
+    A.action('cpmPng', async () => {
+        const svg = document.querySelector('.nd-svg');
+        if (!svg) return;
+        const w = Number(svg.getAttribute('width')), h = Number(svg.getAttribute('height'));
+        const xml = new XMLSerializer().serializeToString(svg);
+        const img = new Image();
+        const url = URL.createObjectURL(new Blob([xml], { type: 'image/svg+xml;charset=utf-8' }));
+        try {
+            await new Promise((ok, bad) => { img.onload = ok; img.onerror = bad; img.src = url; });
+            const scale = Math.max(1, Math.min(2, 12000 / w, 12000 / h));
+            const cv = document.createElement('canvas');
+            cv.width = Math.ceil(w * scale); cv.height = Math.ceil((h + 56) * scale);
+            const g = cv.getContext('2d');
+            g.scale(scale, scale);
+            g.fillStyle = '#fff'; g.fillRect(0, 0, w, h + 56);
+            g.fillStyle = '#37352F'; g.font = '700 16px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif';
+            g.fillText(`${A.P.name} · Critical path network`, 16, 26);
+            g.fillStyle = '#787774'; g.font = '400 11px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif';
+            g.fillText(`Each box: ES · Duration · EF on top, LS · Float · LF below. Red = critical path. Made with PM Ready`, 16, 44);
+            g.drawImage(img, 0, 56, w, h);
+            if (await PMT.exporter.png(cv, `${safeName()}-critical-path.png`)) toast('Network diagram downloaded', 'good');
+        } catch (e) { toast('Could not create the image.', 'bad'); }
+        finally { URL.revokeObjectURL(url); }
+    });
+
+    // Step "Identify all paths" + "Calculate path durations": every start-to-end route, longest first
+    function pathsView() {
+        const r = PMT.schedule.network(A.P), ps = PMT.schedule.paths(r);
+        if (!ps.list.length) return '<p class="muted small" style="margin-top: 0.8rem;">Link tasks with dependencies to see the paths through the project.</p>';
+        const name = id => A.item(id);
+        const shown = ps.list.slice(0, 40);
+        return `<div class="cpm-paths">
+            <p class="muted small">${ps.list.length}${ps.truncated ? '+' : ''} path${ps.list.length === 1 ? '' : 's'} from start to finish, using durations and links (not the dates on the chart). The longest is the <b>critical path</b>: it sets the shortest possible project length, <b>${ps.longest} working days</b>.</p>
+            <ol class="cpm-plist">${shown.map((p, n) => `<li class="${p.critical ? 'crit' : ''}">
+                <span class="cpm-pn">Path ${n + 1}</span>
+                <span class="cpm-pchain">${p.ids.map(id => `<button class="cpm-pnode" data-act="openItem" data-id="${id}" title="${esc(name(id).title)} · ${r.byId[id].duration}d"><span class="key">${A.keyOf(name(id))}</span></button>`).join('<span aria-hidden="true">→</span>')}</span>
+                <span class="cpm-psum">${p.ids.map(id => r.byId[id].duration).join(' + ')}${p.length !== p.ids.reduce((n, id) => n + r.byId[id].duration, 0) ? ' (with link rules)' : ''} = <b>${p.length} days</b></span>
+                <span class="cpm-pfl">${p.critical ? '<b class="fl-crit">Critical</b>' : `${p.float}d float`}</span></li>`).join('')}</ol>
+            ${ps.list.length > shown.length ? `<p class="muted small">Showing the ${shown.length} longest paths.</p>` : ''}
+        </div>`;
+    }
+
+    // Step "Draw a network diagram": activity-on-node, the classic box with ES · Duration · EF over LS · Float · LF
+    // Styles inside the SVG, so the downloaded image looks the same as the page
+    const ND_STYLE = `.nd-edge{fill:none;stroke:#C4C3BF;stroke-width:1.5}.nd-edge.crit{stroke:#D44C47;stroke-width:2.2}
+        .nd-tag{font:600 9px -apple-system,'Segoe UI',Helvetica,Arial,sans-serif;fill:#787774}
+        .nd-node rect{fill:#fff;stroke:#D3D1CB;stroke-width:1.2}.nd-node line{stroke:#E9E9E7}.nd-node.crit rect{stroke:#D44C47;stroke-width:2}
+        .nd-n{font:500 11px -apple-system,'Segoe UI',Helvetica,Arial,sans-serif;fill:#37352F}.nd-n.dur{font-weight:700}.nd-n.fl0{fill:#D44C47;font-weight:700}
+        .nd-key{font:600 9px 'IBM Plex Mono',Menlo,monospace;fill:#9B9A97}.nd-t{font:500 11.5px -apple-system,'Segoe UI',Helvetica,Arial,sans-serif;fill:#37352F}`;
+    function networkView(basis = 'days') {
+        const r = PMT.schedule.network(A.P);
+        const start = PMT.dates.nextWorkday(A.P.startDate);
+        const when = (n, finish) => basis === 'dates' ? D.fmt(D.addWorkdays(start, Math.max(0, finish ? n - 1 : n))) : n;
+        const ids = r.order;
+        if (!ids.length) return '<p class="muted small" style="margin-top: 0.8rem;">Give tasks durations to draw the network.</p>';
+        const level = {};
+        ids.forEach(id => { const t = r.byId[id]; level[id] = t.preds.length ? Math.max(...t.preds.map(p => (level[p.id] ?? 0) + 1)) : 0; });
+        const cols = [];
+        ids.forEach(id => { (cols[level[id]] = cols[level[id]] || []).push(id); });
+        const NW = basis === 'dates' ? 196 : 168, NH = 86, GX = 64, GY = 22, PAD = 16;
+        const pos = {};
+        cols.forEach((col, c) => col.forEach((id, k) => { pos[id] = { x: PAD + c * (NW + GX), y: PAD + k * (NH + GY) }; }));
+        const W = PAD * 2 + cols.length * (NW + GX) - GX, H = PAD * 2 + Math.max(...cols.map(c => c.length)) * (NH + GY) - GY;
+        const edges = ids.flatMap(id => r.byId[id].preds.map(p => {
+            const a = pos[p.id], b = pos[id], pt = r.byId[p.id], t = r.byId[id];
+            const tight = pt.critical && t.critical && Math.max(0, (p.type === 'SS' ? pt.es : p.type === 'FF' ? pt.ef - t.duration : p.type === 'SF' ? pt.es - t.duration : pt.ef) + p.lag) === t.es;
+            const x1 = a.x + NW, y1 = a.y + NH / 2, x2 = b.x, y2 = b.y + NH / 2, mx = (x1 + x2) / 2;
+            const tag = p.type !== 'FS' || p.lag ? `<text class="nd-tag" x="${mx}" y="${(y1 + y2) / 2 - 5}" text-anchor="middle">${p.type}${p.lag ? (p.lag > 0 ? '+' : '') + p.lag : ''}</text>` : '';
+            return `<path class="nd-edge ${tight ? 'crit' : ''}" d="M${x1} ${y1} C${mx} ${y1}, ${mx} ${y2}, ${x2 - 2} ${y2}" marker-end="url(#${tight ? 'ndArrC' : 'ndArr'})"/>${tag}`;
+        })).join('');
+        const node = id => {
+            const t = r.byId[id], it = A.item(id), { x, y } = pos[id];
+            const c = (v, cx, cy, cls = '') => `<text class="nd-n ${cls}" x="${cx}" y="${cy}" text-anchor="middle">${v}</text>`;
+            const title = it.title.length > 22 ? it.title.slice(0, 21) + '…' : it.title;
+            return `<g class="nd-node ${t.critical ? 'crit' : ''}" data-act="openItem" data-id="${id}" tabindex="0" role="button" aria-label="${esc(A.keyOf(it))} ${esc(it.title)}: early start ${t.es}, duration ${t.duration}, early finish ${t.ef}, late start ${t.ls}, float ${t.float}, late finish ${t.lf}">
+                <title>${esc(A.keyOf(it))} ${esc(it.title)}</title>
+                <rect x="${x}" y="${y}" width="${NW}" height="${NH}" rx="6"/>
+                <line x1="${x}" y1="${y + 24}" x2="${x + NW}" y2="${y + 24}"/><line x1="${x}" y1="${y + NH - 24}" x2="${x + NW}" y2="${y + NH - 24}"/>
+                <line x1="${x + NW / 3}" y1="${y}" x2="${x + NW / 3}" y2="${y + 24}"/><line x1="${x + 2 * NW / 3}" y1="${y}" x2="${x + 2 * NW / 3}" y2="${y + 24}"/>
+                <line x1="${x + NW / 3}" y1="${y + NH - 24}" x2="${x + NW / 3}" y2="${y + NH}"/><line x1="${x + 2 * NW / 3}" y1="${y + NH - 24}" x2="${x + 2 * NW / 3}" y2="${y + NH}"/>
+                ${c(when(t.es), x + NW / 6, y + 16)}${c(t.duration, x + NW / 2, y + 16, 'dur')}${c(when(t.ef, true), x + 5 * NW / 6, y + 16)}
+                <text class="nd-key" x="${x + NW / 2}" y="${y + 39}" text-anchor="middle">${esc(A.keyOf(it))}</text>
+                <text class="nd-t" x="${x + NW / 2}" y="${y + 54}" text-anchor="middle">${esc(title)}</text>
+                ${c(when(t.ls), x + NW / 6, y + NH - 8)}${c(t.float, x + NW / 2, y + NH - 8, t.critical ? 'fl0' : 'fl')}${c(when(t.lf, true), x + 5 * NW / 6, y + NH - 8)}
+            </g>`;
+        };
+        return `<div class="cpm-net">
+            <div class="nd-legend small muted"><span class="nd-key-box"><b>ES</b><b>Dur</b><b>EF</b><i>Activity</i><b>LS</b><b>Float</b><b>LF</b></span>
+                <span>${basis === 'dates' ? 'Working-day dates from the project start' : 'Days counted from the project start (day 0)'}, from durations and links only. Duration and float in working days. <span class="nd-sw crit"></span> critical path · click a box to open the task.</span></div>
+            <div class="nd-scroll"><svg class="nd-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Network diagram of ${ids.length} activities, critical path ${r.end} days">
+                <style>${ND_STYLE}</style>
+                <defs><marker id="ndArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#9B9A97"/></marker>
+                <marker id="ndArrC" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#D44C47"/></marker></defs>
+                ${edges}${ids.map(node).join('')}</svg></div>
+            <p class="muted small">Project length: <b>${r.end} working days</b>. Forward pass: ES = latest EF of its predecessors, EF = ES + duration. Backward pass: LF = earliest LS of its successors, LS = LF − duration. Float = LS − ES.</p>
+        </div>`;
+    }
+
     A.register('schedule', {
         render() {
             const P = A.P, F = A.F;
@@ -93,6 +333,8 @@
             const today = D.todayISO();
             const dayW = ZOOM[A.state.ganttZoom];
             const rows = buildRows();
+            const showMs = F.milestones && A.state.gMs;
+            if (showMs) placeMilestones(rows);
 
             // Calendar range around everything that has a date
             const dates = [P.startDate, today, ...Object.values(s.byId).flatMap(t => [t.startDate, t.endDate]), ...P.milestones.map(m => m.targetDate).filter(Boolean)].sort();
@@ -142,6 +384,45 @@
                     body += `<div class="jt-row jt-label-row"><div class="jt-left"><span class="muted small" style="padding-left: 0.6rem;">${esc(r.text)}</span></div><div class="jt-track" style="width:${trackW}px"></div></div>`;
                     return;
                 }
+                if (r.kind === 'msCreate') {
+                    body += `<div class="jt-row jt-create-row jt-ms-create"><div class="jt-left"><form class="jt-create" data-form="jtMsAdd"><span class="jt-chev"></span><span class="jt-msi" aria-hidden="true"></span>
+                        <input name="name" maxlength="80" placeholder="＋ Add milestone" aria-label="Add milestone" autocomplete="off"></form></div><div class="jt-track" style="width:${trackW}px"></div></div>`;
+                    return;
+                }
+                if (r.kind === 'ms') {
+                    const m = r.ms;
+                    const items = m.itemIds.map(A.item).filter(Boolean);
+                    const reached = items.length && items.every(i => i.status === 'done');
+                    const f = PMT.schedule.milestoneForecast(P, m, s);
+                    const late = !reached && f && f > m.targetDate;
+                    const state = reached ? 'reached' : late ? 'late' : '';
+                    const full = D.fmt(m.targetDate, { day: 'numeric', month: 'short', year: 'numeric' });
+                    body += `<div class="jt-row jt-msrow ${state}" data-ms-row="${m.id}">
+                        <div class="jt-left">${`<span style="width:${r.depth * 18}px; flex: none;"></span>`}<span class="jt-chev"></span><span class="jt-msi ${state}" aria-hidden="true"></span>
+                            <a class="jt-sum jt-ms-name" href="#milestones" title="${esc(m.name)}">${esc(m.name)}</a>
+                            <span class="jt-ms-when ${state}">${reached ? '✓ ' : ''}${full}${late ? ` · forecast ${D.fmt(f)}` : ''}</span>
+                        </div>
+                        <div class="jt-track" style="width:${trackW}px">
+                            <span class="tl-ms jt-msd ${state} ${A.readOnly ? '' : 'drag'}" data-ms="${m.id}" style="left:${x(m.targetDate) + dayW / 2}px" title="◆ ${esc(m.name)}: target ${full}${f ? `, forecast ${D.fmt(f)}` : ''}${items.length ? ` · reached when ${items.length} item${items.length === 1 ? ' is' : 's are'} done` : ''}${A.readOnly ? '' : ' · drag to move'}"><i></i><b>${full}</b><small>${esc(m.name)}${late ? ` · ${D.daysBetween(m.targetDate, f)}d late` : ''}</small></span>
+                        </div></div>`;
+                    // Arrows: the work this milestone waits for → the diamond (finish-to-milestone)
+                    const mx = x(m.targetDate) + dayW / 2 - 9, my = idx * ROW + ROW / 2;
+                    items.forEach(i => {
+                        const t = s.byId[i.id];
+                        if (!t || rowIndex[i.id] == null) return;
+                        const x1 = x(t.endDate) + dayW - 2, y1 = rowIndex[i.id] * ROW + ROW / 2;
+                        const bad = i.status !== 'done' && t.endDate > m.targetDate;
+                        const out1 = x1 + 8, in2 = Math.min(mx - 10, Math.max(out1, mx - 10));
+                        const d = `M${x1} ${y1} H${Math.max(out1, in2)} V${my} H${mx}`;
+                        paths.push(`<g class="jt-dep jt-dep-ms ${bad ? 'bad' : ''}"><path d="${d}" marker-end="url(#${bad ? 'jtArrBad' : 'jtArrMs'})"/><title>${A.keyOf(i)} → ◆ ${esc(m.name)}${bad ? ` (finishes ${D.fmt(t.endDate)}, after the milestone)` : ''}</title></g>`);
+                    });
+                    return;
+                }
+                if (r.kind === 'createGroup') {
+                    body += `<div class="jt-row jt-create-row jt-create-group"><div class="jt-left"><form class="jt-create" data-form="jtGroup"><span class="jt-chev"></span>
+                        <input name="title" maxlength="100" placeholder="＋ ${esc(r.label)}" aria-label="${esc(r.label)}" autocomplete="off"></form></div><div class="jt-track" style="width:${trackW}px"></div></div>`;
+                    return;
+                }
                 if (r.kind === 'create') {
                     body += `<div class="jt-row jt-create-row"><div class="jt-left"><form class="jt-create" data-form="jtCreate" data-parent="${r.parentId || ''}">${indent}<span class="jt-chev"></span>
                         <input name="title" maxlength="140" placeholder="＋ ${esc(r.label)}" aria-label="${esc(r.label)}" autocomplete="off"></form></div><div class="jt-track" style="width:${trackW}px"></div></div>`;
@@ -178,14 +459,21 @@
                         ${showFields ? statusSelect(i) + whoSelect(i) + dateInput(i, 'startDate', t) + dateInput(i, 'dueDate', t) : ''}
                         <span class="jt-done">${subs.length ? `<span class="small muted" title="${subsDone} of ${subs.length} subtasks done">${subsDone}/${subs.length}</span>` : ''}${tick}</span>
                     </div>
-                    <div class="jt-track" style="width:${trackW}px" ${t ? '' : 'data-empty="1" title="Click to schedule"'}>
-                        ${t ? `<div class="jt-bar s-${i.status} ${crit ? 'crit' : ''}" data-bar="${i.id}" data-drag="move" style="left:${x(t.startDate)}px; width:${Math.max(dayW - 2, (D.daysBetween(t.startDate, t.endDate) + 1) * dayW - 2)}px"
-                                title="${A.keyOf(i)} ${esc(i.title)}: ${D.fmt(t.startDate)} – ${D.fmt(t.endDate)}${t.fixed ? '' : ' (auto)'}">
+                    <div class="jt-track" style="width:${trackW}px" ${t || A.readOnly ? '' : 'data-empty="1" title="Drag to set dates, or click for a 3-day task"'}>
+                        ${t ? (() => {
+                            const pct = A.progressOf ? A.progressOf(i) : (i.status === 'done' ? 100 : 0);
+                            const w = Math.max(dayW - 2, (D.daysBetween(t.startDate, t.endDate) + 1) * dayW - 2);
+                            const color = barColor(i);
+                            return `<div class="jt-bar s-${i.status} ${crit ? 'crit' : ''} ${color ? 'tinted' : ''}" data-bar="${i.id}" data-drag="move" style="left:${x(t.startDate)}px; width:${w}px;${color ? ` --bc:${color};` : ''}"
+                                title="${A.keyOf(i)} ${esc(i.title)}: ${D.fmt(t.startDate)} – ${D.fmt(t.endDate)}${t.fixed ? '' : ' (auto)'} · ${pct}% complete">
+                                <span class="jt-pf" style="width:${pct}%"></span>
                                 <span class="jt-h l" data-drag="start" title="Drag to change the start date"></span>
-                                <span class="jt-bl">${i.status === 'done' ? '✓ ' : ''}${A.keyOf(i)}${subs.length ? ` · ${subsDone}/${subs.length}` : ''}</span>
+                                <span class="jt-bl">${w > 44 ? (i.status === 'done' ? '✓' : `${pct}%`) : ''}</span>
                                 <span class="jt-h r" data-drag="end" title="Drag to change the due date"></span>
                                 <span class="jt-link" data-link="${i.id}" title="Drag onto another bar: that item waits for this one"></span>
-                            </div>` : '<span class="jt-ghost">Click to schedule</span>'}
+                                <span class="jt-out">${A.avatars(i, 2)}<span>${esc(i.title)}</span>${subs.length ? `<small>${subsDone}/${subs.length}</small>` : ''}${A.state.showCritical && i.status !== 'done' ? `<small class="jt-fl ${t.critical ? 'crit' : ''}">${t.critical ? (t.float < 0 ? `${-t.float}d late` : 'critical') : `${t.float}d float`}</small>` : ''}</span>
+                            </div>${A.state.showCritical && i.status !== 'done' && t.float > 0 ? `<span class="jt-slack" style="left:${x(t.endDate) + dayW}px; width:${D.daysBetween(t.endDate, t.lateFinish) * dayW}px" title="Total float: ${t.float} working day${t.float === 1 ? '' : 's'} (can finish as late as ${D.fmt(t.lateFinish)}) · free float ${t.freeFloat}d"></span>` : ''}`;
+                        })() : '<span class="jt-ghost">Drag across the days to set dates</span>'}
                     </div>
                 </div>`;
 
@@ -193,44 +481,53 @@
                 if (t) (i.deps || []).forEach(dep => {
                     const pt = s.byId[dep];
                     if (!pt || rowIndex[dep] == null) return;
-                    const x1 = x(pt.endDate) + dayW - 2, y1 = rowIndex[dep] * ROW + ROW / 2;
-                    const x2 = x(t.startDate), y2 = idx * ROW + ROW / 2;
+                    const link = PMT.schedule.linkOf(i, dep);
+                    // FS: end → start · SS: start → start · FF: end → end · SF: start → end
+                    const fromEnd = link.type === 'FS' || link.type === 'FF', toEnd = link.type === 'FF' || link.type === 'SF';
+                    const x1 = fromEnd ? x(pt.endDate) + dayW - 2 : x(pt.startDate), y1 = rowIndex[dep] * ROW + ROW / 2;
+                    const x2 = toEnd ? x(t.endDate) + dayW - 2 : x(t.startDate), y2 = idx * ROW + ROW / 2;
                     const bad = s.conflicts.some(c => c.from === dep && c.to === i.id);
-                    const mid = Math.max(x1 + 8, Math.min(x2 - 8, x1 + 8));
-                    const d = `M${x1} ${y1} H${mid} V${y2} H${x2}`;
-                    paths.push(`<g class="jt-dep ${bad ? 'bad' : ''}"><path d="${d}" marker-end="url(#${bad ? 'jtArrBad' : 'jtArr'})"/>
-                        <path class="hit" d="${d}" data-act="jtUnlink" data-from="${dep}" data-to="${i.id}"><title>${A.keyOf(A.item(dep))} → ${A.keyOf(i)}${bad ? ' (broken: starts before the other finishes)' : ''}. Click to remove.</title></path></g>`);
+                    // Leave the bar on its outside edge, come into the target from its outside edge
+                    const out1 = fromEnd ? x1 + 8 : x1 - 8, in2 = toEnd ? x2 + 8 : x2 - 8;
+                    const d = `M${x1} ${y1} H${out1} V${(y1 + y2) / 2} H${in2} V${y2} H${x2}`;
+                    const lagTxt = link.lag ? `${link.lag > 0 ? '+' : ''}${link.lag}d` : '';
+                    const tag = link.type !== 'FS' || link.lag ? `<text class="jt-dep-tag" x="${in2 + (toEnd ? 4 : -4)}" y="${y2 - 6}" text-anchor="${toEnd ? 'start' : 'end'}">${link.type}${lagTxt ? ' ' + lagTxt : ''}</text>` : '';
+                    paths.push(`<g class="jt-dep ${bad ? 'bad' : ''}"><path d="${d}" marker-end="url(#${bad ? 'jtArrBad' : 'jtArr'})"/>${tag}
+                        <path class="hit" d="${d}" data-act="jtLinkEdit" data-from="${dep}" data-to="${i.id}"><title>${A.keyOf(A.item(dep))} → ${A.keyOf(i)}: ${PMT.schedule.LINK_TYPES[link.type]}${lagTxt ? `, lag ${lagTxt}` : ''}${bad ? ' (broken by the dates)' : ''}. Click to change or remove.</title></path></g>`);
                 });
             });
 
-            const msRow = F.milestones && P.milestones.some(m => m.targetDate)
-                ? `<div class="jt-row jt-ms-row"><div class="jt-left"><span class="jt-chev"></span><strong class="small">🏁 Milestones</strong></div><div class="jt-track" style="width:${trackW}px">${P.milestones.filter(m => m.targetDate).map(m => {
-                    const items = m.itemIds.map(A.item).filter(Boolean);
-                    const reached = items.length && items.every(i => i.status === 'done');
-                    const f = PMT.schedule.milestoneForecast(P, m, s);
-                    const late = !reached && f && f > m.targetDate;
-                    return `<span class="tl-ms ${reached ? 'reached' : late ? 'late' : ''}" style="left:${x(m.targetDate) + dayW / 2}px" title="${esc(m.name)}: target ${D.fmt(m.targetDate)}${f ? `, forecast ${D.fmt(f)}` : ''}"><i></i><b>${esc(m.name)}</b></span>`;
-                }).join('')}</div></div>` : '';
+            const msLines = showMs ? P.milestones.filter(m => m.targetDate).map(m => `<span class="jt-ms-line" style="left:calc(var(--jl) + ${x(m.targetDate) + dayW / 2}px)" title="◆ ${esc(m.name)}"></span>`).join('') : '';
 
             const conflicts = s.conflicts.length;
             const scheduled = Object.keys(s.byId).length;
             return {
                 sub: scheduled ? `${D.fmt(s.start, { day: 'numeric', month: 'short' })} → ${D.fmt(s.finishDate, { day: 'numeric', month: 'short', year: 'numeric' })} · ${scheduled} scheduled item${scheduled === 1 ? '' : 's'}` : 'Set dates on your work to see it on the chart',
                 html: `<div class="view-head jt-toolbar">
-                        <div class="toolbar">
-                            <input class="input" type="search" id="gSearch" placeholder="Search" value="${esc(A.state.gSearch)}" aria-label="Search work items">
-                            <select class="select" data-change="filterWho" aria-label="Filter by person"><option value="">Everyone</option><option value="none" ${A.state.who === 'none' ? 'selected' : ''}>Unassigned</option>${P.members.map(m => `<option value="${m.id}" ${A.state.who === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
-                            <div class="seg small" role="radiogroup" aria-label="Zoom">${['days', 'weeks', 'months'].map(z => `<button role="radio" aria-checked="${A.state.ganttZoom === z}" data-act="jtZoom" data-v="${z}">${z[0].toUpperCase() + z.slice(1)}</button>`).join('')}</div>
-                            <button class="btn btn-ghost btn-sm" data-act="jtToday">Today</button>
-                            <div class="seg small" role="radiogroup" aria-label="Layout">${[['list', '☰ List'], ['both', '☰▦ List + chart'], ['chart', '▦ Chart']].map(([k, l]) => `<button role="radio" aria-checked="${mode === k}" data-act="jtMode" data-v="${k}">${l}</button>`).join('')}</div>
+                        <div class="toolbar jt-tb-l">
+                            <div class="jt-zoom" role="radiogroup" aria-label="Zoom">${['days', 'weeks', 'months'].map(z => `<button role="radio" aria-checked="${A.state.ganttZoom === z}" data-act="jtZoom" data-v="${z}">${z[0].toUpperCase() + z.slice(1)}</button>`).join('')}</div>
+                            <button class="jt-link-btn" data-act="jtToday">Today</button>
+                            <span class="jt-sep" aria-hidden="true"></span>
+                            <button class="jt-toggle" data-act="jtCritToggle" aria-pressed="${!!A.state.showCritical}" title="Show the critical path, total float and free float">⚡ Critical path</button>
+                            <button class="jt-toggle" data-act="jtMsToggle" aria-pressed="${!!(F.milestones && A.state.gMs)}" title="Show milestones on the chart">◆ Milestones</button>
+                            ${conflicts ? `<button class="btn btn-danger btn-sm" data-act="jtFix" title="Move items so every dependency is respected">⚠ ${conflicts} broken · Fix</button>` : ''}
                         </div>
-                        <div class="toolbar">
-                            ${conflicts ? `<button class="btn btn-danger btn-sm" data-act="jtFix" title="Move items so every dependency is respected">⚠ ${conflicts} broken dependenc${conflicts === 1 ? 'y' : 'ies'} · Fix</button>` : ''}
-                            <label class="small" style="display: flex; gap: 0.35rem; align-items: center;"><input type="checkbox" data-change="jtCritical" ${A.state.showCritical ? 'checked' : ''}> Critical path</label>
+                        <div class="toolbar jt-tb-r">
+                            <input class="input jt-search" type="search" id="gSearch" placeholder="Search" value="${esc(A.state.gSearch)}" aria-label="Search work items">
+                            <select class="select jt-plain" data-change="filterWho" aria-label="Filter by person"><option value="">Everyone</option><option value="none" ${A.state.who === 'none' ? 'selected' : ''}>Unassigned</option>${P.members.map(m => `<option value="${m.id}" ${A.state.who === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
+                            <details class="dl-menu jt-opts" ${A.state.gOpts ? 'open' : ''}><summary class="btn btn-ghost btn-sm" data-act="jtOpts">⚙ View</summary>
+                                <div class="dl-pop jt-opts-pop">
+                                    <div class="jt-opt"><span>Layout</span><div class="seg small" role="radiogroup" aria-label="Layout">${[['list', 'List'], ['both', 'Both'], ['chart', 'Chart']].map(([k, l]) => `<button role="radio" aria-checked="${mode === k}" data-act="jtMode" data-v="${k}">${l}</button>`).join('')}</div></div>
+                                    <div class="jt-opt"><span>Colour bars by</span><div class="seg small" role="radiogroup" aria-label="Colour bars by">${[['status', 'Status'], ['group', A.F.wbs ? 'Deliverable' : 'Epic'], ['person', 'Person']].map(([k, l]) => `<button role="radio" aria-checked="${A.state.gColor === k}" data-act="jtColor" data-v="${k}">${l}</button>`).join('')}</div></div>
+                                    <label class="jt-opt"><span>Availability under the chart</span><input type="checkbox" class="switch" data-change="jtAvail" ${A.state.gAvail ? 'checked' : ''}></label>
+                                    <div class="jt-opt"><span>Rows</span><span><button class="btn btn-ghost btn-sm" data-act="jtFold" data-v="1">Collapse all</button> <button class="btn btn-ghost btn-sm" data-act="jtFold" data-v="0">Expand all</button></span></div>
+                                    <p class="jt-help">Type in a <b>＋ Add task</b> row and press Enter · drag across an empty row to set dates · drag a bar to move it, its ends to change dates · drag the ● to another bar to link them · drag a ◆ to move a milestone.</p>
+                                </div></details>
                             ${PMT.exporter.menu('gantt')}
-                            <button class="btn btn-ghost btn-sm" data-act="newGroup">＋ ${esc(A.F.wbs ? 'Deliverable' : 'Epic')}</button>
+                            <button class="btn btn-ghost btn-sm jt-fs" data-act="jtFull" aria-pressed="${isFull()}" title="${isFull() ? 'Exit full screen (Esc)' : 'Full screen'}">${isFull() ? '✕ Exit full screen' : '⛶ Full screen'}</button>
                         </div>
                     </div>
+                    ${A.state.showCritical ? cpmSummary(s) : ''}
                     <div class="jt ${mode}" style="--jl:${leftW}px; --row:${ROW}px; ${COLS.map(c => `--c-${c.k}:${A.state.gCols[c.k]}px`).join('; ')}">
                         <div class="jt-scroll" id="jtScroll">
                             <div class="jt-body" style="${mode === 'list' ? '' : `width:calc(var(--jl) + ${trackW}px)`}">
@@ -238,21 +535,23 @@
                                     <div class="jt-left jt-cols"><span class="jt-indent-sp"></span><span class="jt-chev"></span><span class="jt-type-sp"></span>${COLS.filter(c => showFields || !c.field).map(c => `<span class="jt-hc h-${c.k}">${c.label}<span class="jt-rz" data-col="${c.k}" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize ${c.label} column (use arrow keys)" aria-valuenow="${A.state.gCols[c.k]}" aria-valuemin="${c.min}" aria-valuemax="${c.max}" title="Drag to resize · double-click to reset"></span></span>${c.k === 'sum' ? '<span class="jt-add-sp"></span>' : ''}`).join('')}<span class="h-done">Done</span>${mode !== 'list' ? '<span class="jt-rz jt-split" data-col="sum" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Widen or narrow the table (use arrow keys)" title="Drag to widen or narrow the table"></span>' : ''}</div>
                                     <div class="jt-track jt-time" style="width:${trackW}px"><div class="jt-months">${months}</div><div class="jt-days">${days}</div></div>
                                 </div>
-                                ${msRow}
                                 <div class="jt-rows" style="height:${rows.length * ROW}px">
                                     <div class="jt-weekends" style="width:${trackW}px">${weekends}</div>
+                                    ${msLines}
                                     ${today >= start && today <= end ? `<span class="jt-today" style="left:calc(var(--jl) + ${x(today) + dayW / 2}px)"></span>` : ''}
                                     ${body}
                                     <svg class="jt-deps" width="${trackW}" height="${rows.length * ROW}" style="left:var(--jl)">
                                         <defs><marker id="jtArr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#6B7A90"/></marker>
+                                        <marker id="jtArrMs" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#37352F"/></marker>
                                         <marker id="jtArrBad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#E5484D"/></marker></defs>
                                         ${paths.join('')}<path id="jtTemp" class="jt-temp" d=""/>
                                     </svg>
                                 </div>
+                                ${''}${A.state.gAvail && mode !== 'list' && P.members.length ? `<div class="jt-row jt-av-head"><div class="jt-left"><span class="jt-chev"></span><strong class="small">Availability</strong><span class="muted small">open work per week</span></div><div class="jt-track" style="width:${trackW}px"></div></div>${availability(s, start, total, dayW, x)}` : ''}
                             </div>
                         </div>
                     </div>
-                    <p class="muted small" style="margin-top: 0.6rem;">Drag a bar to move it · drag its ends to change dates · drag the ● onto another bar to add a dependency · click an arrow to remove it · click ＋ to add a subtask.</p>`
+                    `
             };
         },
 
@@ -276,6 +575,7 @@
                 again.setSelectionRange(pos, pos);
             });
             if (A.state.addSubFor) root.querySelector(`[data-form="jtCreate"][data-parent="${A.state.addSubFor}"] input`)?.focus();
+            root.querySelectorAll('.jt-create input').forEach(inp => inp.addEventListener('keydown', ev => { if (ev.key === 'Escape') { inp.value = ''; inp.blur(); } }));
 
             const body = root.querySelector('.jt-body');
             body.addEventListener('pointerdown', onPointerDown);
@@ -290,9 +590,11 @@
         const link = e.target.closest('[data-link]');
         const handle = e.target.closest('[data-drag]');
         const emptyTrack = e.target.closest('.jt-track[data-empty]');
+        const ms = e.target.closest('.tl-ms.drag');
         if (link) return startLink(e, link.dataset.link);
         if (handle) return startDrag(e, handle);
-        if (emptyTrack) return scheduleAt(e, emptyTrack);
+        if (ms) return startMsDrag(e, ms);
+        if (emptyTrack) return drawDates(e, emptyTrack);
     }
 
     function setColWidth(k, w) {
@@ -408,27 +710,77 @@
         window.addEventListener('pointercancel', up);
     }
 
-    function scheduleAt(e, track) {
+    // Drag across an empty row to draw the task's bar (a click gives it 3 working days)
+    function drawDates(e, track) {
+        e.preventDefault();
         const row = track.closest('[data-row-id]');
         const it = A.item(row.dataset.rowId);
-        const offset = e.clientX - track.getBoundingClientRect().left;
-        const startDate = D.nextWorkday(D.addDays(ctx.start, Math.floor(offset / ctx.dayW)));
-        const len = Math.max(1, Number(it.duration) || 3);
-        it.startDate = startDate;
-        it.dueDate = D.addWorkdays(startDate, len - 1);
-        it.duration = len;
-        A.commit(`Scheduled ${A.keyOf(it)} for ${D.fmt(it.startDate)} – ${D.fmt(it.dueDate)}`, `Scheduled ${A.keyOf(it)}. Drag the bar to adjust.`, 'good');
+        const box = track.getBoundingClientRect();
+        const dayAt = clientX => Math.max(0, Math.floor((clientX - box.left) / ctx.dayW));
+        const d0 = dayAt(e.clientX);
+        let d1 = d0, moved = false;
+        const ghost = document.createElement('div');
+        ghost.className = 'jt-bar jt-drawing';
+        track.appendChild(ghost);
+        const paint = () => {
+            const lo = Math.min(d0, d1), hi = Math.max(d0, d1);
+            ghost.style.left = `${lo * ctx.dayW}px`;
+            ghost.style.width = `${(hi - lo + 1) * ctx.dayW - 2}px`;
+            ghost.textContent = moved ? `${D.fmt(D.addDays(ctx.start, lo))} – ${D.fmt(D.addDays(ctx.start, hi))}` : '';
+        };
+        paint();
+        const move = ev => { const d = dayAt(ev.clientX); if (d !== d0) moved = true; d1 = d; paint(); };
+        const up = () => {
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', up);
+            window.removeEventListener('pointercancel', up);
+            ghost.remove();
+            let startDate, dueDate;
+            if (moved) {
+                startDate = D.addDays(ctx.start, Math.min(d0, d1));
+                dueDate = D.addDays(ctx.start, Math.max(d0, d1));
+            } else {
+                startDate = D.nextWorkday(D.addDays(ctx.start, d0));
+                dueDate = D.addWorkdays(startDate, Math.max(1, Number(it.duration) || 3) - 1);
+            }
+            it.startDate = startDate; it.dueDate = dueDate; it.duration = D.spanDays(startDate, dueDate);
+            A.commit(`Scheduled ${A.keyOf(it)} for ${D.fmt(startDate)} – ${D.fmt(dueDate)}`, `${A.keyOf(it)}: ${D.fmt(startDate)} – ${D.fmt(dueDate)}`, 'good');
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
     }
 
+    // Drag a milestone diamond to change its target date (a click opens the Milestones page)
+    function startMsDrag(e, el) {
+        e.preventDefault();
+        const m = A.P.milestones.find(x => x.id === el.dataset.ms);
+        const x0 = e.clientX, left0 = parseFloat(el.style.left);
+        let delta = 0;
+        el.classList.add('dragging');
+        const move = ev => { delta = Math.round((ev.clientX - x0) / ctx.dayW); el.style.left = `${left0 + delta * ctx.dayW}px`; el.querySelector('b').textContent = D.fmt(D.addDays(m.targetDate, delta), { day: 'numeric', month: 'short', year: 'numeric' }); };
+        const up = () => {
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', up);
+            window.removeEventListener('pointercancel', up);
+            el.classList.remove('dragging');
+            if (!delta) { location.hash = '#milestones'; return; }
+            m.targetDate = D.addDays(m.targetDate, delta);
+            A.commit(`Moved milestone "${m.name}" to ${D.fmt(m.targetDate)}`, `◆ ${m.name}: ${D.fmt(m.targetDate)}`, 'good');
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
+    }
 
     // ════════════════ Download: PNG image, CSV spreadsheet, print / PDF ════════════════
     const safeName = () => A.P.name.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'project';
-    const BAR = { backlog: '#8FA3BF', todo: '#8FA3BF', doing: '#2F6FD0', review: '#7A5CD6', done: '#36B37E' };
+    const BAR = { backlog: '#A5B4C8', todo: '#A5B4C8', doing: '#2383E2', review: '#9065D0', done: '#4DAB7A' };
 
     // Draw the chart on a canvas: table + timeline, independent of screen size
     function ganttCanvas() {
         const P = A.P, s = PMT.schedule.buildSchedule(P);
-        const rows = buildRows().filter(r => r.kind !== 'create');
+        const rows = buildRows().filter(r => ['group', 'item', 'label'].includes(r.kind));
         const today = D.todayISO();
         const dates = [P.startDate, ...Object.values(s.byId).flatMap(t => [t.startDate, t.endDate]), ...P.milestones.map(m => m.targetDate).filter(Boolean)].sort();
         const start = mondayOf(D.addDays(dates[0], -3));
@@ -439,16 +791,17 @@
         const tableW = COLS.reduce((a, c) => a + c[1], 0);
         const RH = 28, TOP = 70, HEAD = 42;
         const msRow = P.milestones.some(m => m.targetDate);
-        const W = tableW + total * dayW + 2, H = TOP + HEAD + (msRow ? RH : 0) + rows.length * RH + 34;
+        const MSH = RH + 16;   // milestone row: two lanes so close labels don't overlap
+        const W = tableW + total * dayW + 280, H = TOP + HEAD + (msRow ? MSH : 0) + rows.length * RH + 34;
         const scale = Math.max(1, Math.min(2, 16000 / W, 16000 / H));
         const cv = document.createElement('canvas');
         cv.width = Math.ceil(W * scale); cv.height = Math.ceil(H * scale);
         const g = cv.getContext('2d');
         g.scale(scale, scale);
-        const font = (w, px) => `${w} ${px}px Inter, system-ui, -apple-system, Segoe UI, sans-serif`;
+        const font = (w, px) => `${w} ${px}px ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif`;
         const fit = (text, max) => { text = String(text || ''); if (g.measureText(text).width <= max) return text; while (text && g.measureText(text + '…').width > max) text = text.slice(0, -1); return text + '…'; };
         const x0 = tableW, x = iso => x0 + D.daysBetween(start, iso) * dayW;
-        const y0 = TOP + HEAD + (msRow ? RH : 0);
+        const y0 = TOP + HEAD + (msRow ? MSH : 0);
 
         g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, W, H);
         // Title block
@@ -486,15 +839,23 @@
         if (msRow) {
             const my = TOP + HEAD;
             g.fillStyle = '#1F2A37'; g.font = font(700, 12); g.fillText('◆ Milestones', 8, my + 18);
-            P.milestones.filter(m => m.targetDate).forEach(m => {
+            const laneEnd = [-Infinity, -Infinity];
+            P.milestones.filter(m => m.targetDate).sort((a, b) => a.targetDate.localeCompare(b.targetDate)).forEach(m => {
                 const items = m.itemIds.map(A.item).filter(Boolean);
                 const reached = items.length && items.every(i => i.status === 'done');
                 const f = PMT.schedule.milestoneForecast(P, m, s);
                 const late = !reached && f && f > m.targetDate;
-                const mx = x(m.targetDate) + dayW / 2, myc = my + RH / 2;
-                g.fillStyle = reached ? '#1F9D6B' : late ? '#E5484D' : '#1F2A37';
-                g.beginPath(); g.moveTo(mx, myc - 7); g.lineTo(mx + 7, myc); g.lineTo(mx, myc + 7); g.lineTo(mx - 7, myc); g.closePath(); g.fill();
-                g.font = font(600, 10); g.fillStyle = '#1F2A37'; g.fillText(fit(m.name, 140), mx + 10, myc + 4);
+                const mx = x(m.targetDate) + dayW / 2;
+                g.font = font(600, 10);
+                const label = fit(m.name, 140), lw = g.measureText(label).width + 22;
+                // First lane with room; when both are full the diamond still shows, without a name
+                const free = mx - 8 > laneEnd[0] ? 0 : mx - 8 > laneEnd[1] ? 1 : -1;
+                const lane = free < 0 ? 1 : free;
+                if (free >= 0) laneEnd[lane] = mx + lw;
+                const myc = my + 12 + lane * 18;
+                g.fillStyle = reached ? '#4DAB7A' : late ? '#D44C47' : '#37352F';
+                g.beginPath(); g.moveTo(mx, myc - 6); g.lineTo(mx + 6, myc); g.lineTo(mx, myc + 6); g.lineTo(mx - 6, myc); g.closePath(); g.fill();
+                if (free >= 0) { g.fillStyle = '#37352F'; g.fillText(label, mx + 10, myc + 4); }
             });
             g.strokeStyle = '#E2E5E9'; g.beginPath(); g.moveTo(0, y0 - 0.5); g.lineTo(W, y0 - 0.5); g.stroke();
         }
@@ -504,7 +865,7 @@
         rows.forEach((r, n) => {
             const y = y0 + n * RH;
             if (r.item) rowY[r.item.id] = y + RH / 2;
-            if (r.kind === 'group' || r.kind === 'label') { g.fillStyle = r.kind === 'group' ? '#FBFAFF' : '#F7F8FA'; g.fillRect(0, y, W, RH); }
+            if (r.kind === 'group' || r.kind === 'label') { g.fillStyle = '#FBFBFA'; g.fillRect(0, y, W, RH); }
             g.strokeStyle = '#EEF0F2'; g.beginPath(); g.moveTo(0, y + RH - 0.5); g.lineTo(W, y + RH - 0.5); g.stroke();
             if (r.kind === 'label') { g.fillStyle = '#6B7280'; g.font = font(400, 11); g.fillText(r.text, 8, y + 18); return; }
             const i = r.item, indent = r.depth * 14;
@@ -536,10 +897,16 @@
             g.fillText(t ? D.fmt(t.endDate) : '—', cx2, y + 18);
             if (t) {
                 const bx = x(t.startDate), bw = Math.max(dayW - 2, (D.daysBetween(t.startDate, t.endDate) + 1) * dayW - 2);
-                g.fillStyle = BAR[i.status];
-                g.beginPath(); (g.roundRect ? g.roundRect(bx, y + 6, bw, 16, 3) : g.rect(bx, y + 6, bw, 16)); g.fill();
-                if (A.state.showCritical && t.critical && i.status !== 'done') { g.strokeStyle = '#E5484D'; g.lineWidth = 2; g.stroke(); g.lineWidth = 1; }
-                if (bw > 40) { g.fillStyle = '#FFFFFF'; g.font = font(700, 10); g.fillText(fit(`${i.status === 'done' ? '✓ ' : ''}${A.keyOf(i)}`, bw - 8), bx + 5, y + 18); }
+                const pct = A.progressOf ? A.progressOf(i) : (i.status === 'done' ? 100 : 0);
+                const pill = (w) => { g.beginPath(); (g.roundRect ? g.roundRect(bx, y + 7, w, 14, 7) : g.rect(bx, y + 7, w, 14)); };
+                g.fillStyle = barColor(i) || BAR[i.status];
+                pill(bw); g.fill();
+                if (pct > 0 && pct < 100) { g.save(); pill(bw); g.clip(); g.fillStyle = 'rgba(0,0,0,0.18)'; g.fillRect(bx, y + 7, bw * pct / 100, 14); g.restore(); }
+                if (A.state.showCritical && t.critical && i.status !== 'done') { pill(bw); g.strokeStyle = '#E5484D'; g.lineWidth = 2; g.stroke(); g.lineWidth = 1; }
+                if (bw > 34) { g.fillStyle = '#FFFFFF'; g.font = font(600, 9); const lab = i.status === 'done' ? '✓' : `${pct}%`; g.fillText(lab, bx + bw / 2 - g.measureText(lab).width / 2, y + 17.5); }
+                // Name and person beside the bar, like on screen
+                g.font = font(400, 11); g.fillStyle = '#37352F';
+                g.fillText(fit(`${i.title}${m ? ` · ${m.name}` : ''}`, 260), bx + bw + 8, y + 18);
             }
         });
 
@@ -552,19 +919,25 @@
                 const pt = s.byId[dep];
                 if (!pt || rowY[dep] == null) return;
                 const bad = s.conflicts.some(c => c.from === dep && c.to === r.item.id);
-                const x1 = x(pt.endDate) + dayW - 2, y1 = rowY[dep], x2 = x(t.startDate), y2 = rowY[r.item.id];
+                const link = PMT.schedule.linkOf(r.item, dep);
+                const fromEnd = link.type === 'FS' || link.type === 'FF', toEnd = link.type === 'FF' || link.type === 'SF';
+                const x1 = fromEnd ? x(pt.endDate) + dayW - 2 : x(pt.startDate), y1 = rowY[dep];
+                const x2 = toEnd ? x(t.endDate) + dayW - 2 : x(t.startDate), y2 = rowY[r.item.id];
+                const o1 = fromEnd ? x1 + 6 : x1 - 6, i2 = toEnd ? x2 + 6 : x2 - 6;
                 g.strokeStyle = bad ? '#E5484D' : '#6B7A90'; g.fillStyle = g.strokeStyle; g.lineWidth = bad ? 1.8 : 1.3;
-                g.beginPath(); g.moveTo(x1, y1); g.lineTo(x1 + 6, y1); g.lineTo(x1 + 6, y2); g.lineTo(x2 - 1, y2); g.stroke();
-                g.beginPath(); g.moveTo(x2, y2); g.lineTo(x2 - 6, y2 - 4); g.lineTo(x2 - 6, y2 + 4); g.closePath(); g.fill();
+                g.beginPath(); g.moveTo(x1, y1); g.lineTo(o1, y1); g.lineTo(o1, (y1 + y2) / 2); g.lineTo(i2, (y1 + y2) / 2); g.lineTo(i2, y2); g.lineTo(x2 + (toEnd ? 1 : -1), y2); g.stroke();
+                const dir = toEnd ? -1 : 1;
+                g.beginPath(); g.moveTo(x2, y2); g.lineTo(x2 - 6 * dir, y2 - 4); g.lineTo(x2 - 6 * dir, y2 + 4); g.closePath(); g.fill();
+                if (link.type !== 'FS' || link.lag) { g.font = font(600, 9); g.fillText(`${link.type}${link.lag ? (link.lag > 0 ? ' +' : ' ') + link.lag + 'd' : ''}`, i2 + (toEnd ? 3 : -28), y2 - 5); }
                 g.lineWidth = 1;
             });
         });
 
         // Today line + legend
-        if (today >= start && today <= end) { g.fillStyle = '#FF6B5B'; g.fillRect(x(today) + dayW / 2 - 1, TOP + HEAD, 2, H - TOP - HEAD - 34); }
+        if (today >= start && today <= end) { g.fillStyle = '#D44C47'; g.fillRect(x(today) + dayW / 2 - 1, TOP + HEAD, 2, H - TOP - HEAD - 34); }
         let lx = 14; const ly = H - 14;
         g.font = font(400, 11);
-        [['To do', BAR.todo], ['In progress', BAR.doing], ['Review', BAR.review], ['Done', BAR.done], ['Today', '#FF6B5B']].forEach(([label, c]) => {
+        (A.state.gColor === 'status' ? [['To do', BAR.todo], ['In progress', BAR.doing], ['Review', BAR.review], ['Done', BAR.done]] : []).concat([['Today', '#D44C47'], ['Darker part = % complete', '#777']]).forEach(([label, c]) => {
             g.fillStyle = c; g.fillRect(lx, ly - 9, 14, 10); g.fillStyle = '#2D3748'; g.fillText(label, lx + 19, ly); lx += g.measureText(label).width + 40;
         });
         g.fillStyle = '#9AA0A6'; g.fillText('Made with PM Ready', W - 120, ly);
@@ -618,6 +991,31 @@
     A.action('jtMode', el => { A.state.gMode = el.dataset.v; savePrefs(); A.render(); });
     A.action('jtToday', () => { A.state.gScroll = null; A.render(); });
     A.action('jtCritical', el => { A.state.showCritical = el.checked; A.render(); });
+    A.action('jtOpts', el => { const d = el.parentElement; d.open = !d.open; A.state.gOpts = d.open; });
+    // Full screen: the whole view (toolbar + chart) fills the screen; Esc leaves
+    function isFull() { return document.body.classList.contains('gantt-full'); }
+    function setFull(on) {
+        document.body.classList.toggle('gantt-full', on);
+        // The whole page goes full screen (so messages and the task window still show); CSS makes the chart fill it
+        const root = document.documentElement;
+        try {
+            if (on && root.requestFullscreen && !document.fullscreenElement) root.requestFullscreen().catch(() => {});
+            if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        } catch (e) { /* the CSS version still fills the window */ }
+        A.render();
+        document.querySelector('[data-act="jtFull"]')?.focus();
+    }
+    A.action('jtFull', () => setFull(!isFull()));
+    document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && isFull()) setFull(false); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && isFull() && !document.fullscreenElement && !document.querySelector('dialog[open]')) setFull(false); });
+    window.addEventListener('hashchange', () => { if (isFull() && location.hash !== '#schedule') setFull(false); });
+    A.action('jtColor', el => { A.state.gColor = el.dataset.v; savePrefs(); A.render(); });
+    A.action('jtAvail', el => { A.state.gAvail = el.checked; savePrefs(); A.render(); });
+    A.action('jtFold', el => {
+        const fold = el.dataset.v === '1';
+        [...A.groups(), ...A.work().filter(i => A.subtasksOf(i.id).length)].forEach(i => { A.state.collapsed[i.id] = fold; });
+        A.render();
+    });
     A.action('jtAddSub', el => {
         A.state.addSubFor = A.state.addSubFor === el.dataset.id ? null : el.dataset.id;
         A.state.collapsed[el.dataset.id] = false;
@@ -652,6 +1050,59 @@
         try { input.showPicker(); }
         catch (_) { A.openItem(input.dataset.id); }   // browsers without showPicker: edit in the dialog
     });
+    A.action('jtCritToggle', () => { A.state.showCritical = !A.state.showCritical; A.render(); });
+    A.action('jtMsToggle', () => {
+        if (!A.F.milestones) {
+            A.P.settings.tools = { ...(A.P.settings.tools || {}), milestones: true };
+            A.refreshFeatures();
+            A.state.gMs = true;
+            savePrefs();
+            return A.commit('Switched on Milestones', 'Milestones switched on. Add one in the ◆ row.', 'good');
+        }
+        A.state.gMs = !A.state.gMs; savePrefs(); A.render();
+    });
+    // Click a dependency arrow: change its type and lag, or remove it
+    A.action('jtLinkEdit', (el, e) => {
+        document.getElementById('jtLinkPop')?.remove();
+        const to = A.item(el.dataset.to), from = A.item(el.dataset.from);
+        const link = PMT.schedule.linkOf(to, from.id);
+        const pop = document.createElement('div');
+        pop.id = 'jtLinkPop';
+        pop.className = 'jt-linkpop';
+        pop.setAttribute('role', 'dialog');
+        pop.setAttribute('aria-label', 'Dependency');
+        pop.innerHTML = `<div class="jlp-h"><span class="key">${A.keyOf(from)}</span> → <span class="key">${A.keyOf(to)}</span></div>
+            <div class="jlp-types">${Object.entries(PMT.schedule.LINK_TYPES).map(([k, l]) => `<button type="button" data-t="${k}" aria-pressed="${link.type === k}"><b>${k}</b><small>${l}</small></button>`).join('')}</div>
+            <label class="jlp-lag">Lag <input class="input" type="number" min="-60" max="60" step="1" value="${link.lag}"> working days <span class="muted small">(negative = lead)</span></label>
+            <div class="jlp-foot"><button type="button" class="btn btn-danger btn-sm" data-x="del">Remove</button><span><button type="button" class="btn btn-ghost btn-sm" data-x="close">Cancel</button> <button type="button" class="btn btn-primary btn-sm" data-x="save">Save</button></span></div>`;
+        document.body.appendChild(pop);
+        const r = { left: e.clientX, top: e.clientY };
+        pop.style.left = `${Math.min(r.left, innerWidth - pop.offsetWidth - 12)}px`;
+        pop.style.top = `${Math.min(r.top + 10, innerHeight - pop.offsetHeight - 12)}px`;
+        let type = link.type;
+        pop.querySelectorAll('[data-t]').forEach(b => b.addEventListener('click', () => { type = b.dataset.t; pop.querySelectorAll('[data-t]').forEach(x => x.setAttribute('aria-pressed', x === b)); }));
+        const close = () => { pop.remove(); document.removeEventListener('pointerdown', outside, true); };
+        const outside = ev => { if (!pop.contains(ev.target)) close(); };
+        setTimeout(() => document.addEventListener('pointerdown', outside, true), 0);
+        pop.addEventListener('keydown', ev => { if (ev.key === 'Escape') close(); });
+        pop.querySelector('[data-x="close"]').addEventListener('click', close);
+        pop.querySelector('[data-x="del"]').addEventListener('click', () => {
+            close();
+            to.deps = (to.deps || []).filter(d => d !== from.id);
+            if (to.depTypes) delete to.depTypes[from.id];
+            if (to.depLags) delete to.depLags[from.id];
+            A.commit(`Removed dependency ${A.keyOf(from)} → ${A.keyOf(to)}`, 'Dependency removed');
+        });
+        pop.querySelector('[data-x="save"]').addEventListener('click', () => {
+            const lag = Math.max(-60, Math.min(60, Math.round(Number(pop.querySelector('.jlp-lag input').value) || 0)));
+            close();
+            to.depTypes = { ...(to.depTypes || {}) }; to.depLags = { ...(to.depLags || {}) };
+            if (type === 'FS') delete to.depTypes[from.id]; else to.depTypes[from.id] = type;
+            if (!lag) delete to.depLags[from.id]; else to.depLags[from.id] = lag;
+            A.commit(`${A.keyOf(from)} → ${A.keyOf(to)} is now ${PMT.schedule.LINK_TYPES[type]}${lag ? `, lag ${lag}d` : ''}`, `${type}${lag ? ` ${lag > 0 ? '+' : ''}${lag}d` : ''}: ${A.keyOf(from)} → ${A.keyOf(to)}`, 'good');
+        });
+        pop.querySelector(`[data-t="${type}"]`).focus();
+    });
     A.action('jtUnlink', el => {
         const to = A.item(el.dataset.to), from = A.item(el.dataset.from);
         if (!confirm(`Remove the dependency: ${A.keyOf(to)} waits for ${A.keyOf(from)}?`)) return;
@@ -662,6 +1113,25 @@
         const moved = PMT.schedule.resolveConflicts(A.P);
         A.work().forEach(i => { if (i.startDate && i.dueDate) i.duration = D.spanDays(i.startDate, i.dueDate); });
         A.commit(`Fixed dependency conflicts (${moved} move${moved === 1 ? '' : 's'})`, `Moved ${moved} item${moved === 1 ? '' : 's'} so every dependency is respected`, 'good');
+    });
+    A.action('jtGroup', (form, v) => {
+        const title = (v.title || '').trim();
+        if (!title) return;
+        const g = { id: PMT.uid('g_'), kind: 'group', title, order: A.groups().length, raci: {} };
+        A.P.items.push(g);
+        A.log(`Added ${A.groupWord().toLowerCase()} "${title}"`);
+        A.commit(null, `Added ${title}. Add its tasks below it.`, 'good');
+        document.querySelector(`[data-form="jtCreate"][data-parent="${g.id}"] input`)?.focus();
+    });
+    A.action('jtMsAdd', (form, v) => {
+        const name = (v.name || '').trim();
+        if (!name) return;
+        // Starts at the end of the work scheduled so far (or in two weeks); drag the ◆ to move it
+        const s = PMT.schedule.buildSchedule(A.P);
+        const target = Object.keys(s.byId).length ? s.finishDate : D.addWorkdays(D.todayISO(), 10);
+        A.P.milestones.push({ id: PMT.uid('ms_'), name, itemIds: [], targetDate: target });
+        A.commit(`Added milestone "${name}"`, `Added ◆ ${name} on ${D.fmt(target)}. Drag it to move it.`, 'good');
+        document.querySelector('[data-form="jtMsAdd"] input')?.focus();
     });
     A.action('jtCreate', (form, v) => {
         const title = (v.title || '').trim();

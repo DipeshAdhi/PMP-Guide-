@@ -66,7 +66,7 @@
         A.work().forEach(i => {
             if (F.moscow && !i.moscow) i.moscow = 'S';
             if (F.points && (i.estimate == null || i.estimate === '') && i.duration) i.estimate = PMT.pointsFor(Number(i.duration));
-            if (F.schedule && !i.duration) i.duration = i.estimate ? Math.max(1, Math.round(Number(i.estimate))) : 1;
+            if ((F.schedule || F.cpm) && !i.duration) i.duration = i.estimate ? Math.max(1, Math.round(Number(i.estimate))) : 1;
         });
         if (F.schedule) PMT.schedule.fillDates(P);
     };
@@ -167,7 +167,7 @@
 
     // ─── Shell ───
     // Pages that show the same data in different ways are one page with tabs (like a Notion database)
-    A.GROUPS = { work: ['work', 'sheet', 'board', 'calendar', 'schedule', 'timeline'], team: ['team', 'org'] };
+    A.GROUPS = { work: ['work', 'sheet', 'board', 'calendar', 'schedule', 'cpm', 'timeline'], team: ['team', 'org', 'resources'] };
     A.groupOf = v => Object.keys(A.GROUPS).find(g => A.GROUPS[g].includes(v)) || null;
     A.state.lastIn = {};
     // Sidebar: one entry per page (a group counts once)
@@ -176,13 +176,13 @@
         ['Control', ['changes', 'risks']],
         ['Team', ['team', 'time', 'files']]
     ];
-    const ICONS = A.ICONS = { time: '⏱', sheet: '🧾', files: '📁', org: '🧭', srs: '📐', resources: '📌', overview: '🏠', work: '📋', board: '🗂️', calendar: '📅', iterations: '🔁', timeline: '🗓️', schedule: '📊', milestones: '🏁', team: '👥', changes: '📝', risks: '⚠️', settings: '⚙️' };
+    const ICONS = A.ICONS = { cpm: '🧮', time: '⏱', sheet: '🧾', files: '📁', org: '🧭', srs: '📐', resources: '📌', overview: '🏠', work: '📋', board: '🗂️', calendar: '📅', iterations: '🔁', timeline: '🗓️', schedule: '📊', milestones: '🏁', team: '👥', changes: '📝', risks: '⚠️', settings: '⚙️' };
     A.viewLabel = key => key === 'work' ? A.F.workLabel : key === 'iterations' ? `${A.F.iterName}s` : PMT.VIEW_LABELS[key];
     // Page title (a group's name) and tab label (the view inside it)
     A.pageLabel = key => { const g = A.groupOf(key); return g === 'team' ? 'People' : g === 'work' ? A.F.workLabel : A.viewLabel(key); };
     A.pageIcon = key => { const g = A.groupOf(key); return g === 'team' ? '👥' : g === 'work' ? '📋' : ICONS[key]; };
     A.tabLabel = key => key === 'work' ? (A.F.hierarchy ? 'WBS' : 'List') : key === 'team' ? 'Team' : key === 'sheet' ? 'Table' : A.viewLabel(key);
-    const TAB_ICONS = { work: '☰', sheet: '▦', board: '▥', calendar: '📅', schedule: '📊', timeline: '🗓️', team: '👥', org: '🧭' };
+    const TAB_ICONS = { cpm: '🧮', work: '☰', sheet: '▦', board: '▥', calendar: '📅', schedule: '📊', timeline: '🗓️', team: '👥', org: '🧭', resources: '💼' };
 
     function renderShell() {
         const P = A.P, F = A.F;
@@ -236,6 +236,7 @@
         const ico = document.getElementById('viewIcon');
         if (ico) ico.textContent = A.pageIcon(A.view);
         document.body.classList.remove('side-open');
+        document.body.dataset.view = A.view;   // wide views (Gantt, timeline, table) use more of the width
         document.getElementById('viewSub').textContent = out.sub || '';
         document.getElementById('view').innerHTML = out.html;
         if (def.mount) def.mount(document.getElementById('view'));
@@ -314,7 +315,10 @@
     // ─── Work-item editor (Jira-style: content on the left, details on the right) ───
     const dlg = () => document.getElementById('itemDialog');
     const TYPES = [['task', 'Task'], ['story', 'User story'], ['bug', 'Bug']];
-    const depChip = (o, removable = true) => `<span class="dchip" data-dep="${o.id}">${removable ? `<input type="hidden" name="dep" value="${o.id}">` : ''}<span class="key">${A.keyOf(o)}</span><span class="dchip-t">${esc(o.title)}</span>${removable ? `<button type="button" class="dchip-x" aria-label="Remove dependency on ${A.keyOf(o)}">✕</button>` : `<span class="pill ${o.status}">${STATUS[o.status]}</span>`}</span>`;
+    // A dependency chip: in "Waits for", the link type (FS/SS/FF/SF) and lag can be changed
+    const depChip = (o, removable = true, link = { type: 'FS', lag: 0 }) => `<span class="dchip" data-dep="${o.id}">${removable ? `<input type="hidden" name="dep" value="${o.id}">` : ''}<span class="key">${A.keyOf(o)}</span><span class="dchip-t">${esc(o.title)}</span>${removable
+        ? `<select class="dchip-type" name="depType_${o.id}" aria-label="Link type with ${A.keyOf(o)}" title="Finish-to-start, Start-to-start, Finish-to-finish, Start-to-finish">${Object.entries(PMT.schedule.LINK_TYPES).map(([k, l]) => `<option value="${k}" ${link.type === k ? 'selected' : ''} title="${l}">${k}</option>`).join('')}</select><input class="dchip-lag" type="number" name="depLag_${o.id}" value="${link.lag || ''}" placeholder="lag" min="-60" max="60" step="1" aria-label="Lag in working days after ${A.keyOf(o)}" title="Lag in working days (negative = lead)"><button type="button" class="dchip-x" aria-label="Remove dependency on ${A.keyOf(o)}">✕</button>`
+        : `<span class="pill">${link.type}${link.lag ? (link.lag > 0 ? '+' : '') + link.lag : ''}</span><span class="pill ${o.status}">${STATUS[o.status]}</span>`}</span>`;
 
     A.openItem = (id, defaults = {}) => {
         const F = A.F, P = A.P;
@@ -364,15 +368,15 @@
                         <input class="input ed-addsub" id="subNew" maxlength="140" placeholder="＋ Add a subtask and press Enter" aria-label="New subtask title" autocomplete="off">
                     </section>` : ''}
 
-                    ${F.schedule ? `<section class="ed-sec" aria-labelledby="depH">
+                    ${F.schedule || F.cpm ? `<section class="ed-sec" aria-labelledby="depH">
                         <div class="ed-sec-head"><h3 id="depH">Dependencies</h3></div>
-                        <div class="ed-sub">Waits for <span class="muted">(these finish first)</span></div>
-                        <div class="dchips" id="depChips">${deps.map(o => depChip(o)).join('')}</div>
+                        <div class="ed-sub">Waits for <span class="muted">(FS finish→start · SS start→start · FF finish→finish · SF start→finish; lag in working days)</span></div>
+                        <div class="dchips" id="depChips">${deps.map(o => depChip(o, true, PMT.schedule.linkOf(v, o.id))).join('')}</div>
                         <div class="combo">
                             <input class="input" id="depSearch" role="combobox" aria-expanded="false" aria-controls="depList" aria-autocomplete="list" autocomplete="off" placeholder="＋ Add an item this waits for…">
                             <ul class="combo-list" id="depList" role="listbox" hidden></ul>
                         </div>
-                        ${blocks.length ? `<div class="ed-sub" style="margin-top: 0.8rem;">Blocks <span class="muted">(these wait for this item)</span></div><div class="dchips">${blocks.map(o => depChip(o, false)).join('')}</div>` : ''}
+                        ${blocks.length ? `<div class="ed-sub" style="margin-top: 0.8rem;">Blocks <span class="muted">(these wait for this item)</span></div><div class="dchips">${blocks.map(o => depChip(o, false, PMT.schedule.linkOf(o, it.id))).join('')}</div>` : ''}
                     </section>` : ''}
 
                     <section class="ed-sec" aria-labelledby="raciH">
@@ -399,6 +403,7 @@
                             ${parentItems.length ? `<optgroup label="Subtask of">${parentItems.map(x => `<option value="${x.id}" ${v.parentId === x.id ? 'selected' : ''}>${A.keyOf(x)} ${esc(x.title)}</option>`).join('')}</optgroup>` : ''}</select>`)}
                         ${row('Start date', 'fStart', `<input class="input" type="date" id="fStart" name="startDate" value="${v.startDate || ''}">`)}
                         ${row('Due date', 'fDue', `<input class="input" type="date" id="fDue" name="dueDate" value="${v.dueDate || ''}">`)}
+                        ${F.cpm && !F.schedule ? row('Duration', 'fDur', `<input class="input" type="number" min="1" max="999" step="1" id="fDur" name="duration" value="${v.duration ?? ''}" placeholder="Working days">`) : ''}
                         ${F.points ? row('Estimate', 'fEst', `<input class="input" type="number" min="0" max="100" step="1" id="fEst" name="estimate" value="${v.estimate ?? ''}" placeholder="Points">`) : ''}
                         ${row('Priority', 'fPrio', `<select class="select prio-select" id="fPrio" name="priority">${Object.entries(PMT.PRIORITY).map(([k, p]) => `<option value="${k}" ${(v.priority || 'medium') === k ? 'selected' : ''}>${p.icon}  ${p.label}</option>`).join('')}</select>`)}
                         ${row('Risk', 'fRiskP', `<span class="risk-pick"><select class="select" id="fRiskP" name="riskP" aria-label="Risk likelihood (1–5)" title="Likelihood"><option value="">Likelihood</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${v.risk?.p === n ? 'selected' : ''}>L${n}</option>`).join('')}</select><select class="select" id="fRiskI" name="riskI" aria-label="Risk impact (1–5)" title="Impact"><option value="">Impact</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${v.risk?.i === n ? 'selected' : ''}>I${n}</option>`).join('')}</select></span>`)}
@@ -569,8 +574,18 @@
         if (it.assigneeId) raci[it.assigneeId] = 'R';
         if (!it.assigneeId) it.assigneeId = Object.keys(raci).find(k => raci[k] === 'R') || null;
         it.raci = raci;
+        if (F.cpm && !F.schedule && fd.get('duration')) it.duration = Math.max(1, Math.min(999, Math.round(Number(fd.get('duration'))) || 1));
         if (F.points) it.estimate = fd.get('estimate') === '' ? null : Number(fd.get('estimate'));
-        if (F.schedule) it.deps = fd.getAll('dep').filter(d => !PMT.schedule.wouldCycle(P.items, it.id, d));
+        if (F.schedule || F.cpm) {
+            it.deps = fd.getAll('dep').filter(d => !PMT.schedule.wouldCycle(P.items, it.id, d));
+            const types = {}, lags = {};
+            it.deps.forEach(d => {
+                const t = fd.get(`depType_${d}`), lag = Math.round(Number(fd.get(`depLag_${d}`)) || 0);
+                if (t && t !== 'FS' && PMT.schedule.LINK_TYPES[t]) types[d] = t;
+                if (lag) lags[d] = Math.max(-60, Math.min(60, lag));
+            });
+            it.depTypes = types; it.depLags = lags;
+        }
         if (F.moscow) it.moscow = fd.get('moscow');
         it.priority = PMT.PRIORITY[fd.get('priority')] ? fd.get('priority') : 'medium';
         const rp = Number(fd.get('riskP')), ri = Number(fd.get('riskI'));

@@ -78,6 +78,7 @@
         changes: { icon: '📝', label: 'Change requests', desc: 'Log, assess, and approve changes before they enter the plan.', base: c => c.change === 'formal' },
         moscow: { icon: '🎯', label: 'MoSCoW priorities', desc: 'Must / Should / Could / Won\'t on every item, with the 60% Must check.', base: c => c.prioritisation === 'moscow' },
         wip: { icon: '🚦', label: 'Work-in-progress limit', desc: 'Cap how many items can be in progress at once.', base: c => c.delivery === 'flow' },
+        cpm: { icon: '🧮', label: 'Critical path (CPM)', desc: 'A Critical path tab: network diagram with ES, EF, LS, LF, duration and float, the float table, and every path.', base: () => false },
         time: { icon: '⏱', label: 'Time tracking', desc: 'Log hours on tasks (or run a timer), weekly timesheets, and estimate vs actual hours.', base: () => false, on: true }
     };
 
@@ -106,6 +107,7 @@
             points: tools.iterations || c.tracking === 'burndown',
             flowMetrics: c.delivery === 'flow' || c.tracking === 'flow' || tools.wip,
             time: tools.time,
+            cpm: tools.cpm,
             iterName: single?.iterationName || 'Sprint',
             defaultIterationDays: single?.iterationDays || 10
         };
@@ -114,9 +116,10 @@
             .concat(f.iterations ? ['iterations'] : [])
             .concat(f.timeline ? ['timeline'] : [])
             .concat(f.schedule ? ['schedule'] : [])
+            .concat(tools.cpm ? ['cpm'] : [])
             .concat(f.milestones ? ['milestones'] : [])
             .concat(tools.time ? ['time'] : [])
-            .concat(['files', 'team', 'org'])
+            .concat(['files', 'team', 'org', 'resources'])
             .concat(f.formalChange ? ['changes'] : [])
             .concat(['risks', 'settings']);
         return f;
@@ -154,7 +157,7 @@
     }
 
     // ─── Picker UI (used by the new-project wizard and settings) ───
-    const VIEW_LABELS = { overview: 'Overview', work: 'Work', board: 'Board', calendar: 'Calendar', iterations: 'Iterations', timeline: 'Timeline', schedule: 'Gantt chart', milestones: 'Milestones', srs: 'Pre-planning (SRS)', resources: 'Resources', sheet: 'Sheet', files: 'Files', org: 'Org chart', time: 'Timesheets', team: 'Team', changes: 'Change requests', risks: 'Risks', settings: 'Settings' };
+    const VIEW_LABELS = { overview: 'Overview', work: 'Work', board: 'Board', calendar: 'Calendar', iterations: 'Iterations', timeline: 'Timeline', schedule: 'Gantt chart', cpm: 'Critical path', milestones: 'Milestones', srs: 'Pre-planning (SRS)', resources: 'Resource sheet', sheet: 'Sheet', files: 'Files', org: 'Org chart', time: 'Timesheets', team: 'Team', changes: 'Change requests', risks: 'Risks', settings: 'Settings' };
 
     function renderMethodPicker(el, initial, onChange) {
         let value = JSON.parse(JSON.stringify(initial || { mode: 'single', key: 'scrum' }));

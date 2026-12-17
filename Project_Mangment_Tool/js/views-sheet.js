@@ -35,6 +35,7 @@
         if (cl.length) return Math.round(cl.filter(c => c.done).length / cl.length * 100);
         return STEP[i.status] ?? 0;
     }
+    A.progressOf = progress;   // also used by the Gantt bars
     const avg = items => items.length ? Math.round(items.reduce((n, i) => n + progress(i), 0) / items.length) : 0;
 
     function sections() {

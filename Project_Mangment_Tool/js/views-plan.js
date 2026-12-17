@@ -174,6 +174,8 @@
         const pct = iso => Math.max(0, Math.min(100, D.daysBetween(d.start, iso) / d.total * 100));
         const months = [];
         for (let k = 0; k <= d.total; k++) { const iso = D.addDays(d.start, k); if (D.toDate(iso).getUTCDate() === 1 || k === 0) months.push(iso); }
+        // The chart's first label is a part month; drop it when the next month starts within ~12% of the width
+        if (months.length > 1 && pct(months[1]) - pct(months[0]) < 12) months.shift();
         return `<div class="card ms-card" style="margin-bottom: 1rem;">
             <div class="view-head" style="margin-bottom: 0.6rem;"><h3 style="margin: 0;">Milestone chart</h3>${PMT.exporter.menu('ms')}</div>
             <div class="msc">
@@ -204,7 +206,7 @@
                 const reached = items.length && done === items.length;
                 const state = reached ? ['done', 'Reached'] : !items.length ? ['backlog', 'No items linked'] : f && m.targetDate && f > m.targetDate ? ['crit', 'Late'] : ['todo', 'On track'];
                 return `<tr>
-                    <td><strong>◆ ${esc(m.name)}</strong><div class="muted small">${items.length ? items.slice(0, 4).map(i => esc(i.title)).join(', ') + (items.length > 4 ? ` +${items.length - 4} more` : '') : 'Link items from the item editor'}</div></td>
+                    <td style="min-width: 14rem;"><strong>◆ ${esc(m.name)}</strong><div class="muted small">${items.length ? items.slice(0, 4).map(i => esc(i.title)).join(', ') + (items.length > 4 ? ` +${items.length - 4} more` : '') : 'Link items from the item editor'}</div></td>
                     <td><div class="bar" style="width: 90px;"><div style="width:${items.length ? done / items.length * 100 : 0}%"></div></div><span class="small muted">${done}/${items.length}</span></td>
                     <td><input class="input" type="date" style="width: 150px;" value="${m.targetDate || ''}" data-change="msTarget" data-id="${m.id}" aria-label="Target date for ${esc(m.name)}"></td>
                     ${s ? `<td class="small">${f ? D.fmt(f, { day: 'numeric', month: 'short', year: 'numeric' }) : '—'}</td>` : ''}
@@ -215,13 +217,13 @@
             return {
                 sub: 'Checkpoints with a target date. A milestone is reached when all its linked items are done.',
                 html: `${milestoneChart()}
-                    <div class="grid" style="grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); align-items: start;">
+                    <div class="grid" style="grid-template-columns: minmax(0, 1fr); align-items: start;">
                     <div>${P.milestones.length ? `<div class="table-wrap"><table class="tbl"><thead><tr><th>Milestone</th><th>Progress</th><th>Target</th>${s ? '<th>Forecast</th>' : ''}<th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
                         ${s ? '<div class="toolbar" style="margin-top: 0.8rem;"><button class="btn btn-ghost btn-sm" data-act="msRebaseline">Re-baseline: set every target to its forecast</button><span class="muted small">Do this only after an approved change.</span></div>' : ''}`
                         : '<div class="card empty"><div class="big">🏁</div><h3>No milestones yet</h3><p>Add the key checkpoints your sponsor cares about.</p></div>'}</div>
                     <form class="card" data-form="msAdd"><h3>Add a milestone</h3>
-                        <div class="field"><label for="msName">Name</label><input class="input" id="msName" name="name" required maxlength="80" placeholder="e.g. Design approved"></div>
-                        <div class="field"><label for="msDate">Target date</label><input class="input" type="date" id="msDate" name="target"></div>
+                        <div class="row"><div class="field"><label for="msName">Name</label><input class="input" id="msName" name="name" required maxlength="80" placeholder="e.g. Design approved"></div>
+                        <div class="field"><label for="msDate">Target date</label><input class="input" type="date" id="msDate" name="target"></div></div>
                         <div class="field"><span class="label">Reached when these are done</span><div class="check-list">${A.work().map(i => `<label><input type="checkbox" name="item" value="${i.id}"> ${A.code(i) ? `<span class="mono muted">${A.code(i)}</span>` : ''} ${esc(i.title)}</label>`).join('') || '<span class="muted small">Add work items first.</span>'}</div></div>
                         <button class="btn btn-primary" type="submit">Add milestone</button>
                     </form></div>`
@@ -466,7 +468,7 @@
         A.commit(`Removed team role "${r.name}"`);
     });
     A.action('teamLock', el => { teamSettings(true).locked = el.checked; A.commit(el.checked ? 'Team locked to owner and managers' : 'Team opened to members'); });
-    A.action('memberCap', el => { const m = A.member(el.dataset.id); m.capacity = el.value === '' ? null : Math.max(0, Math.min(80, Number(el.value))); A.commit(); });
+    A.action('memberCap', el => { const m = A.member(el.dataset.id); m.capacity = el.value === '' ? null : Math.max(0, Math.min(80, Number(el.value))); delete m.maxUnits; A.commit(); });
     A.action('memberAdd', (form, v) => {
         const name = v.name.trim();
         if (!name) return;
@@ -693,7 +695,7 @@
     // ─── Pages & tools: one switch per page, view, or working rule ───
     // A page backed by a tool switches the tool; a tool the method needs can only be hidden.
     const ESSENTIALS = ['overview', 'work', 'board', 'calendar', 'iterations', 'schedule', 'team', 'time', 'files', 'settings'];
-    const PAGE_TOOL = { iterations: 'iterations', milestones: 'milestones', changes: 'changes', time: 'time', schedule: 'schedule', timeline: 'timeline' };
+    const PAGE_TOOL = { cpm: 'cpm', iterations: 'iterations', milestones: 'milestones', changes: 'changes', time: 'time', schedule: 'schedule', timeline: 'timeline' };
     const ROWS = [
         ['Pages', 'Shown in the sidebar', [
             ['srs', 'Requirements document before planning starts'], ['iterations', 'Fixed-length sprints with a goal, burndown, and velocity'],
@@ -701,7 +703,7 @@
             ['time', 'Log hours on tasks and weekly timesheets'], ['files', 'Every file and link in one place']]],
         ['Views of the work', 'Tabs on the work page', [
             ['sheet', 'Spreadsheet-style table, edit in place'], ['board', 'Cards in columns by status'], ['calendar', 'Due dates and events by month and week'],
-            ['schedule', 'Gantt chart with dependencies and the critical path'], ['timeline', 'Sprints, milestones, and deliverables over time'], ['org', 'Who reports to whom (a tab on People)']]],
+            ['schedule', 'Gantt chart with dependencies and the critical path'], ['cpm', 'Network diagram with ES, EF, LS, LF, duration and float'], ['timeline', 'Sprints, milestones, and deliverables over time'], ['org', 'Who reports to whom (a tab on People)'], ['resources', 'Resource sheet like MS Project: rates, cost, overallocation (a tab on People)']]],
         ['Working rules', 'How work is planned', [['wbs'], ['moscow'], ['wip']]]
     ];
     function rowState(key) {
